@@ -295,13 +295,20 @@ def mark_stale_scans(db=None, now=None) -> int:
     db = db if db is not None else get_mongo_db()
     now = now or datetime.utcnow()
     cutoff = now - timedelta(seconds=SCAN_HARD_TIME_LIMIT + 600)
+    query = {"status": "started", "updated_at": {"$lt": cutoff}}
+    stale = list(db.scans.find(query, {"job_id": 1, "file_id": 1}).limit(500))
+    if not stale:
+        return 0
     result = db.scans.update_many(
-        {"status": "started", "updated_at": {"$lt": cutoff}},
+        {**query, "job_id": {"$in": [d.get("job_id") for d in stale]}},
         {"$set": {"status": "failed", "error": STALE_SCAN_MESSAGE, "updated_at": now}},
     )
     count = getattr(result, "modified_count", 0) or 0
-    if count:
-        logger.warning("stale_scans_marked_failed", count=count)
+    # An interrupted scan never reached its own cleanup, so the sample would stay on disk
+    for doc in stale:
+        if isinstance(doc.get("file_id"), str) and isinstance(doc.get("job_id"), str):
+            _cleanup_after_scan(doc["file_id"], doc["job_id"])
+    logger.warning("stale_scans_marked_failed", count=count)
     return count
 
 
@@ -558,12 +565,27 @@ def _file_hashes(file_path: str) -> dict:
     return {name: h.hexdigest() for name, h in hashes.items()}
 
 
+_androguard_quiet = False
+
+
+def _quiet_androguard():
+    """androguard logs every parsing step at DEBUG, which floods the worker log. Keep errors only."""
+    global _androguard_quiet
+    if _androguard_quiet:
+        return
+    with contextlib.suppress(Exception):
+        from androguard.util import set_log
+        set_log("ERROR")
+    _androguard_quiet = True
+
+
 def _apk_identity(file_path: str) -> dict:
     """File hashes, package name and signing certificate hashes of an APK."""
     identity = _file_hashes(file_path)
     identity["package"], identity["certificates"] = None, []
     try:
         from androguard.core.apk import APK
+        _quiet_androguard()
         apk = APK(file_path)
         identity["package"] = apk.get_package()
         for cert in apk.get_certificates_der_v3() or apk.get_certificates_der_v2() or []:
