@@ -143,7 +143,7 @@ The API has its own 512 MB tmpfs for uploads. If the API fails to store an uploa
 **Fix.**
 
 1. Give Docker Desktop more memory. Open **Settings**, then **Resources**, and set memory to at least 12 GB, then select **Apply and restart**.
-2. Upload the file again. The job `app.tasks.recover_stale_scans` marks interrupted scans as failed within 10 minutes of the hard time limit, so none stays started forever.
+2. Upload the file again. The job `app.tasks.recover_stale_scans` marks interrupted scans as failed within 10 minutes of the hard time limit, so none stays started forever. It also deletes the sample of each interrupted scan when `DELETE_AFTER_SCAN` is on, because that scan never reached its own cleanup.
 3. To check whether Docker restarted, compare start times. Run `docker inspect silver-scan-worker-1 --format '{{.State.StartedAt}} {{.RestartCount}}'`. A recent start time with a restart count of 0 points to a Docker restart.
 
 ## Ghidra fails
