@@ -1,12 +1,11 @@
 """
-Open Source Security Tools - Main Entry Point
+Open Source Security Tools main entry point
 Run comprehensive security scans using open source tools
 """
 import asyncio
 import argparse
 import sys
 import os
-import json
 from pathlib import Path
 
 # Add parent directory to path
@@ -170,8 +169,7 @@ async def main():
         # Export report
         if args.output:
             report = orchestrator.export_report(result, args.format)
-            # Prevent path traversal - only allow basename
-            import os
+            # Prevent path traversal and only allow a basename
             safe_output = os.path.basename(args.output)
             output_path = os.path.join(os.getcwd(), safe_output)
             with open(output_path, 'w') as f:
