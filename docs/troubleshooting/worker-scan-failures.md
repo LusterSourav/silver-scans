@@ -134,6 +134,18 @@ The worker keeps decompiler output and extracted DEX files in `/tmp`, which is a
 
 The API has its own 512 MB tmpfs for uploads. If the API fails to store an upload, see [API health](api-health.md).
 
+## The scan stays started
+
+**Symptom.** A scan shows `started` for more than an hour, then `failed` with the message that the scan was interrupted.
+
+**Cause.** The worker stopped in the middle of the scan. A common reason is Docker Desktop restarting itself when it runs out of memory. The stack sets memory limits of about 15 GB in total, and Ghidra on a large APK uses a lot of it, so a Docker Desktop with 8 GB can restart under load. Every container then starts again at the same moment, with a restart count of 0.
+
+**Fix.**
+
+1. Give Docker Desktop more memory. Open **Settings**, then **Resources**, and set memory to at least 12 GB, then select **Apply and restart**.
+2. Upload the file again. The job `app.tasks.recover_stale_scans` marks interrupted scans as failed within 10 minutes of the hard time limit, so none stays started forever.
+3. To check whether Docker restarted, compare start times. Run `docker inspect silver-scan-worker-1 --format '{{.State.StartedAt}} {{.RestartCount}}'`. A recent start time with a restart count of 0 points to a Docker restart.
+
 ## Ghidra fails
 
 If `result.scans.ghidra` has an `error` entry, or the log shows `Ghidra: Return code=` with a nonzero value, see [Ghidra on ARM64](ghidra-arm64.md).
