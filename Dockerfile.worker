@@ -1,48 +1,92 @@
-FROM python:3.12-slim
+# Worker image. It opens untrusted APKs, so it keeps the tool set small, runs as an unprivileged user
+# and has no compiler, downloader or Docker client in the final stage.
+#
+# Base images are pinned by digest. To update, pull the new tag, read its digest with
+# `docker buildx imagetools inspect python:3.12-slim` and change it here.
+ARG PYTHON_IMAGE=python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
-# Create non-root user
-RUN groupadd -r appuser && useradd -r -g appuser appuser
+# ---------------------------------------------------------------- stage 1: verified tool downloads
+FROM ${PYTHON_IMAGE} AS tools
+# SHA-256 of the Ghidra zip comes from the release notes at
+# https://github.com/NationalSecurityAgency/ghidra/releases/tag/Ghidra_11.3.1_build
+# jadx publishes no checksum, this value was computed from the v1.5.1 release asset and must be
+# re-checked by hand when the version changes.
+ARG GHIDRA_VERSION=11.3.1
+ARG GHIDRA_DATE=20250219
+ARG GHIDRA_SHA256=bcda0a9de8993444766cc255964c65c042b291ddaf6c50d654e316e442b441fa
+ARG JADX_VERSION=1.5.1
+ARG JADX_SHA256=12fd966431903b8e15c36e5007f19343475be7d8f2a55f082e7a929eeabc937e
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+# The build fails when a checksum does not match, there is no "skip if empty" path
+RUN set -eu; \
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 600 \
+      -o /tmp/jadx.zip "https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip"; \
+    echo "${JADX_SHA256}  /tmp/jadx.zip" | sha256sum -c -; \
+    unzip -q /tmp/jadx.zip -d /opt/jadx; \
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 900 \
+      -o /tmp/ghidra.zip "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${GHIDRA_VERSION}_build/ghidra_${GHIDRA_VERSION}_PUBLIC_${GHIDRA_DATE}.zip"; \
+    echo "${GHIDRA_SHA256}  /tmp/ghidra.zip" | sha256sum -c -; \
+    unzip -q /tmp/ghidra.zip -d /opt; \
+    mv "/opt/ghidra_${GHIDRA_VERSION}_PUBLIC" /opt/ghidra; \
+    ln -s /opt/ghidra/support/analyzeHeadless /opt/ghidra/support/analyzeHeadless-fixed; \
+    chmod -R go-w /opt/jadx /opt/ghidra
+
+# ---------------------------------------------------------------- stage 2: Python packages
+FROM ${PYTHON_IMAGE} AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends gcc build-essential libssl-dev libffi-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt /requirements.txt
+RUN python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir -r /requirements.txt
+
+# ---------------------------------------------------------------- stage 3: runtime
+FROM ${PYTHON_IMAGE}
+
+# Fixed ids make volume permissions predictable
+RUN groupadd -r -g 10001 appuser && useradd -r -u 10001 -g appuser -m -d /home/appuser -s /usr/sbin/nologin appuser
 
 WORKDIR /app
 
+# No gcc, curl, wget, unzip, gnupg or docker client here
 RUN apt-get update && apt-get install -y --no-install-recommends \
     yara \
     apktool \
-    wget \
-    curl \
-    unzip \
-    docker.io \
-    gnupg \
     openjdk-21-jdk-headless \
+    libharfbuzz0b \
+    libfontconfig1 \
+    libfreetype6 \
     && rm -rf /var/lib/apt/lists/*
 
-RUN wget -q https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip -O /tmp/jadx.zip \
-    && unzip -q /tmp/jadx.zip -d /opt/jadx \
-    && ln -s /opt/jadx/bin/jadx /usr/local/bin/jadx \
-    && rm /tmp/jadx.zip
+COPY --from=tools /opt/jadx /opt/jadx
+COPY --from=tools /opt/ghidra /opt/ghidra
+COPY --from=builder /opt/venv /opt/venv
 
-RUN wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor | tee /etc/apt/trusted.gpg.d/adoptium.gpg > /dev/null \
-    && echo "deb https://packages.adoptium.net/artifactory/deb $(awk -F= '/^VERSION_CODENAME/{print $2}' /etc/os-release) main" | tee /etc/apt/sources.list.d/adoptium.list \
-    && apt-get update && apt-get install -y --no-install-recommends temurin-17-jdk \
-    && rm -rf /var/lib/apt/lists/*
+# Debian only ships default-java with the default-jre packages, so link it from the installed java
+RUN ln -sfn "$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")" /usr/lib/jvm/default-java \
+    && test -x /usr/lib/jvm/default-java/bin/java \
+    && ln -s /opt/jadx/bin/jadx /usr/local/bin/jadx
 
-ENV JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64
-ENV GHIDRA_JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-arm64
+ENV JAVA_HOME=/usr/lib/jvm/default-java \
+    GHIDRA_JAVA_HOME=/usr/lib/jvm/default-java \
+    PATH=/opt/venv/bin:$PATH \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/home/appuser
 
-RUN curl -L --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 300 \
-    -o /tmp/ghidra.zip \
-    "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_11.2.1_build/ghidra_11.2.1_PUBLIC_20241105.zip" \
-    && unzip -q /tmp/ghidra.zip -d /opt \
-    && mv /opt/ghidra_11.2.1_PUBLIC /opt/ghidra \
-    && rm /tmp/ghidra.zip
-
-COPY requirements.txt /requirements.txt
-RUN pip install --no-cache-dir -r /requirements.txt
-
-COPY app /app
+# The code lives in /app/app so that "celery -A app.celery_app" imports it
+COPY app /app/app
+COPY app/ghidra_scripts /app/ghidra_scripts
 COPY rules /app/rules
-RUN chown -R appuser:appuser /app
+RUN chown -R appuser:appuser /app /home/appuser
 
 USER appuser
 
+# Public MVT spyware indicators for the APK check. The scheduler refreshes them every day.
+# A failed download does not break the build, the scan then reports that MVT has no indicators.
+RUN mvt-android download-iocs || echo "MVT indicator download failed, the daily refresh will retry"
+
+# Pool processes are recycled by worker_max_tasks_per_child (app/celery_app.py)
 CMD ["celery", "-A", "app.celery_app", "worker", "--loglevel=info", "--concurrency=2"]
