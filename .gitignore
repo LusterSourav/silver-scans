@@ -49,3 +49,31 @@ node_modules/
 # Test
 .coverage
 .tox/
+
+.env.bak*
+TECHNICAL_DOCUMENTATION.docx
+
+# Secrets and local data. Only the example env files are tracked.
+.env.*
+!env.example
+!.env.example
+!living_intel/.env.example
+living_intel/data/
+*.mmdb
+*.p12
+*.pfx
+id_rsa*
+*.sarif
+
+# Database backups made by make backup
+backups/
+
+# Optional CA bundle for a self signed MISP (mounted into the containers, never committed)
+certs/
+
+# Local only. Design reference and editor or agent settings, never pushed
+minimal/
+.kiro/
+# Poster artwork and generated verify reports stay local, the measurements are tracked
+ui/poster/*.png
+ui/poster/last-verify-*.json
