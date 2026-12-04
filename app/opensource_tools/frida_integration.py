@@ -1,15 +1,18 @@
 """
-Frida Integration - Dynamic instrumentation framework
+Frida integration, a dynamic instrumentation framework
 Open source alternative to Contrast Security, Signal Sciences RASP
 """
 import asyncio
 import logging
 import json
+import re
 import tempfile
 import os
-from typing import Dict, List, Optional, Any
+from pathlib import Path
+from typing import Dict, List, Optional
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +34,7 @@ class FridaIntegration(OpenSourceToolBase):
         self._create_builtin_scripts()
     
     def _create_builtin_scripts(self):
-        """Create built-in Frida scripts for common analysis tasks"""
+        """Create builtin Frida scripts for common analysis tasks"""
         scripts = {
             "enum_classes.js": """
 Java.perform(function() {
@@ -271,14 +274,14 @@ Java.perform(function() {
             for script_name in scripts:
                 script_path = self.scripts_dir / script_name
                 if script_path.exists():
-                    result = await self._run_frida_script(package_name, script_path)
+                    result = await self._run_frida_script(package_name, script_path, options)
                     findings.extend(result)
             
             # Run custom script if provided
             if options.get('custom_script'):
                 custom_path = Path(options['custom_script'])
                 if custom_path.exists():
-                    result = await self._run_frida_script(package_name, custom_path)
+                    result = await self._run_frida_script(package_name, custom_path, options)
                     findings.extend(result)
             
             return ToolResult(
@@ -305,7 +308,7 @@ Java.perform(function() {
     async def _extract_package_name(self, apk_path: str) -> Optional[str]:
         """Extract package name from APK using aapt"""
         try:
-            proc = await asyncio.create_subprocess_exec(
+            proc = await safe_exec(
                 'aapt', 'dump', 'badging', apk_path,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
@@ -320,7 +323,8 @@ Java.perform(function() {
             logger.error(f"Failed to extract package name: {e}")
         return None
     
-    async def _run_frida_script(self, package_name: str, script_path: Path) -> List[Dict]:
+    async def _run_frida_script(self, package_name: str, script_path: Path, options: Dict = None) -> List[Dict]:
+        options = options or {}
         """Run a Frida script against target package"""
         findings = []
         
@@ -330,8 +334,15 @@ Java.perform(function() {
                 script_content = f.read()
             
             # Replace placeholders
-            script_content = script_content.replace('%CLASS%', options.get('class', ''))
-            script_content = script_content.replace('%METHOD%', options.get('method', ''))
+            # These values end up inside JavaScript that runs on the device, so allow identifiers only
+            ident = re.compile(r'^[A-Za-z0-9_.$]{0,200}$')
+            cls, method = str(options.get('class', '')), str(options.get('method', ''))
+            if not ident.match(cls) or not ident.match(method):
+                raise ValueError("class and method may only contain letters, digits, _ . and $")
+            if not re.match(r'^[A-Za-z0-9_.]{1,200}$', str(package_name)):
+                raise ValueError("invalid package name")
+            script_content = script_content.replace('%CLASS%', cls)
+            script_content = script_content.replace('%METHOD%', method)
             
             # Write temp script
             with tempfile.NamedTemporaryFile(mode='w', suffix='.js', delete=False) as f:
@@ -341,7 +352,7 @@ Java.perform(function() {
             try:
                 # Run Frida
                 cmd = ['frida', '-U', '-f', package_name, '-l', temp_script, '--no-pause']
-                proc = await asyncio.create_subprocess_exec(
+                proc = await safe_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE
