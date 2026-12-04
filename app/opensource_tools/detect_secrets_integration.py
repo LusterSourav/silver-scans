@@ -1,14 +1,14 @@
 """
-detect-secrets Integration - Secrets detection baseline
+detect-secrets integration for secrets detection baseline
 Open source alternative to GitGuardian, TruffleHog
 """
 import asyncio
 import logging
 import json
-import os
-from typing import Dict, List, Optional, Any
+from typing import Dict
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,7 @@ class DetectSecretsIntegration(OpenSourceToolBase):
                 for plugin in options['disable_plugins']:
                     cmd.extend(['--disable-plugin', plugin])
             
-            proc = await asyncio.create_subprocess_exec(
+            proc = await safe_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
@@ -89,7 +89,7 @@ class DetectSecretsIntegration(OpenSourceToolBase):
                             "type": "secret",
                             "file": file_path,
                             "line": secret.get('line_number'),
-                            "type": secret.get('type'),
+                            "secret_type": secret.get('type'),
                             "hashed_secret": secret.get('hashed_secret'),
                             "is_verified": secret.get('is_verified', False)
                         })
@@ -99,7 +99,7 @@ class DetectSecretsIntegration(OpenSourceToolBase):
             
             # Also audit baseline
             audit_cmd = ['detect-secrets', 'audit', baseline_file]
-            proc = await asyncio.create_subprocess_exec(
+            proc = await safe_exec(
                 *audit_cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
