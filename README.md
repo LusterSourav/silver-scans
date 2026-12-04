@@ -1,5 +1,7 @@
 # Silver Scan
 
+![The Threats page of the Silver Scan web UI, a crimson 3D scene with the robot, the Results and Scan APK buttons, and the page thumbnails](docs/images/page-threats.webp)
+
 Silver Scan is a self hosted scanner for Android APK files. You upload an APK to the API. A Celery worker scans it and stores the result in MongoDB. You read the verdict in a web UI or through the API.
 
 The scan runs these modules, and the result shows what each one found.
@@ -130,9 +132,28 @@ Run `make help` to list all targets.
 
 ## Web UI
 
-The UI has three pages, Suspicious, Clear, and Threats. You switch pages with robot thumbnails. Each page lists the scans that belong to one verdict. A scan with a risk score under 40 is clear. A score from 40 to 69, or no score, is suspicious. A score of 70 or more is critical. The `Results` button sits between the menu button and `Scan APK`. It opens every scan of the current page as a grid of tiles. See [Dashboard](docs/dashboard.md) and [the UI folder](ui/README.md).
+The web UI shows every scan by verdict. It has three pages, and each page is a 3D scene. Switch pages with the robot thumbnails at the top right.
 
-To try the UI without Docker, run `python3 scripts/demo_dashboard.py` from the repository root. Open `http://127.0.0.1:8099` and use the key `demo`.
+| Suspicious | Clear | Threats |
+| --- | --- | --- |
+| ![Suspicious page, a dark scene](docs/images/page-suspicious.webp) | ![Clear page, a light scene](docs/images/page-clear.webp) | ![Threats page, a crimson scene](docs/images/page-threats.webp) |
+| Risk score 40 to 69, or no score | Risk score under 40 | Risk score 70 or more |
+
+The `Results` button opens every scan of the current page as a grid of tiles. Each tile shows the risk score in a ring and one dot per scan module. A solid dot means that module found something. Hover over a tile to see why the app scored that way.
+
+![Results for the Threats page, two tiles with risk 82 and 91, and the reasons for the first one](docs/images/results-threats.webp)
+
+Click a tile to see the full result, including every module's raw output.
+
+![Scan detail with the verdict, risk score, SHA 256, the reasons, and each module](docs/images/scan-detail.webp)
+
+`Scan APK` uploads a file. The scan runs on this machine, and the page moves to the matching verdict when it finishes.
+
+![The Scan an APK dialog with a drop area and the Start scan button](docs/images/upload.webp)
+
+See the [Web UI guide](docs/dashboard.md) for every screen, and [the UI folder](ui/README.md) for how it is built.
+
+To try the UI without Docker, run `python3 scripts/demo_dashboard.py` from the repository root. Open `http://127.0.0.1:8099` and use the key `demo`. The demo shows fake scans.
 
 ## Threat intelligence
 
