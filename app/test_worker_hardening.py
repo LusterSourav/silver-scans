@@ -665,20 +665,35 @@ def test_ghidra_entrypoint_is_valid_shell():
     assert subprocess.run(["bash", "-n", path]).returncode == 0
 
 
-def test_stale_started_scans_are_marked_failed():
+def test_stale_started_scans_are_marked_failed(monkeypatch):
     import pytest
     pytest.importorskip("celery")
     from datetime import datetime, timedelta
     from unittest.mock import MagicMock
     from app import tasks
     db = MagicMock()
+    db.scans.find.return_value.limit.return_value = [{"job_id": "j1", "file_id": "f1"}, {"job_id": "j2", "file_id": "f2"}]
     db.scans.update_many.return_value.modified_count = 2
+    cleaned = []
+    monkeypatch.setattr(tasks, "_cleanup_after_scan", lambda f, j: cleaned.append((f, j)))
     now = datetime(2026, 12, 4, 13, 0, 0)
     assert tasks.mark_stale_scans(db, now) == 2
     query, update = db.scans.update_many.call_args[0]
-    assert query["status"] == "started"
+    assert query["status"] == "started" and query["job_id"] == {"$in": ["j1", "j2"]}
     assert query["updated_at"]["$lt"] == now - timedelta(seconds=tasks.SCAN_HARD_TIME_LIMIT + 600)
     assert update["$set"]["status"] == "failed" and "Upload the file again" in update["$set"]["error"]
+    assert cleaned == [("f1", "j1"), ("f2", "j2")]
+
+
+def test_no_stale_scans_means_no_writes():
+    import pytest
+    pytest.importorskip("celery")
+    from unittest.mock import MagicMock
+    from app import tasks
+    db = MagicMock()
+    db.scans.find.return_value.limit.return_value = []
+    assert tasks.mark_stale_scans(db) == 0
+    db.scans.update_many.assert_not_called()
 
 
 def test_stale_scan_job_is_scheduled():
