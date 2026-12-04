@@ -1,13 +1,11 @@
 """
-MISP Integration - Threat intelligence sharing platform
+MISP integration, a threat intelligence sharing platform
 Open source alternative to Recorded Future, CrowdStrike Intel
 """
 import asyncio
 import logging
-import json
 import aiohttp
-from typing import Dict, List, Optional, Any
-from datetime import datetime
+from typing import Dict, List
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
 
@@ -82,7 +80,7 @@ class MISPIntegration(OpenSourceToolBase):
                         findings.append({
                             "type": "misp_attribute",
                             "id": attr.get('id'),
-                            "type": attr.get('type'),
+                            "attribute_type": attr.get('type'),
                             "value": attr.get('value'),
                             "category": attr.get('category'),
                             "comment": attr.get('comment'),
@@ -192,7 +190,7 @@ class MISPIntegration(OpenSourceToolBase):
                             "id": cluster_info.get('id'),
                             "name": cluster_info.get('name'),
                             "description": cluster_info.get('description'),
-                            "type": cluster_info.get('type'),
+                            "cluster_type": cluster_info.get('type'),
                             "tags": cluster_info.get('tags', []),
                             "references": cluster_info.get('references', []),
                             "galaxy_id": cluster_info.get('galaxy_id')
