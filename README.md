@@ -20,7 +20,11 @@ Silver Scan treats every APK as hostile. The API checks each upload, the worker 
 ## Requirements
 
 * Docker Desktop, or Docker Engine with Compose v2.
+* At least 12 GB of memory for Docker. In Docker Desktop, open **Settings**, then **Resources**, set **Memory**, and select **Apply and restart**. With 8 GB, a large APK can make Docker restart in the middle of a scan.
+* About 35 GB of free disk space. The images take about 29 GB and the data volumes about 3 GB. Run `make docker-clean` after rebuilds to clear old layers.
 * `make`.
+
+On a Mac with Apple silicon and 12 GB for Docker, a 10 MB APK takes about 10 minutes with every module, and the whole stack peaks near 5.3 GB of memory.
 
 ## Quick start
 
