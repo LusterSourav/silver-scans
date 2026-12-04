@@ -1,12 +1,11 @@
 """
-Yeti Integration - Threat intelligence platform
+Yeti integration, a threat intelligence platform
 Open source alternative to MISP, OpenCTI
 """
 import asyncio
 import logging
-import json
 import aiohttp
-from typing import Dict, List, Optional, Any
+from typing import Dict, List
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
 
@@ -61,7 +60,7 @@ class YetiIntegration(OpenSourceToolBase):
                         findings.append({
                             "type": "yeti_observable",
                             "id": obs.get('id'),
-                            "type": obs.get('type'),
+                            "observable_type": obs.get('type'),
                             "value": obs.get('value'),
                             "tags": obs.get('tags', []),
                             "created": obs.get('created'),
@@ -82,7 +81,7 @@ class YetiIntegration(OpenSourceToolBase):
                             "type": "yeti_entity",
                             "id": entity.get('id'),
                             "name": entity.get('name'),
-                            "type": entity.get('type'),
+                            "entity_type": entity.get('type'),
                             "description": entity.get('description'),
                             "tags": entity.get('tags', []),
                             "created": entity.get('created'),
@@ -102,7 +101,7 @@ class YetiIntegration(OpenSourceToolBase):
                             "id": indicator.get('id'),
                             "name": indicator.get('name'),
                             "pattern": indicator.get('pattern'),
-                            "type": indicator.get('type'),
+                            "indicator_type": indicator.get('type'),
                             "description": indicator.get('description'),
                             "confidence": indicator.get('confidence'),
                             "tags": indicator.get('tags', []),
@@ -154,7 +153,7 @@ class YetiIntegration(OpenSourceToolBase):
                             "type": "yeti_relationship",
                             "source": rel.get('source'),
                             "target": rel.get('target'),
-                            "type": rel.get('relationship_type'),
+                            "relationship_type": rel.get('relationship_type'),
                             "description": rel.get('description')
                         })
         except Exception as e:
