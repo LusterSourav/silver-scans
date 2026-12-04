@@ -5,7 +5,7 @@ PYTHON  ?= $(shell command -v python3)
 s ?=
 
 .DEFAULT_GOAL := help
-.PHONY: help setup check up up-tools up-re down status logs errors restart rebuild misp-key mongo-app-user test lint security purge backup restore
+.PHONY: help setup check up up-tools up-re down status logs errors restart rebuild misp-key mongo-app-user test lint security purge backup restore docker-clean
 
 help: ## Show this list
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-15s %s\n", $$1, $$2}'
@@ -73,3 +73,6 @@ backup: ## Back up scan results and threat intel data to backups/, keeping the n
 
 restore: ## Restore a backup, for example make restore d=backups/20261204T030000Z
 	@./scripts/backup.sh restore "$(d)"
+
+docker-clean: ## Free disk space Docker no longer needs, never touches data volumes
+	@./scripts/docker-clean.sh
