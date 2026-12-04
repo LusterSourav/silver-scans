@@ -19,6 +19,7 @@ Use `make` targets for daily work. Run `make help` to list them. Targets use `do
 * `make mongo-app-user` creates the MongoDB user that reaches only the `forensics` database and stores it in `.env`. See [Deployment](deployment.md).
 * `make purge` runs the retention purge now.
 * `make backup` saves MongoDB and PostgreSQL to a new folder in `backups/` and keeps the newest 7. See [Backup and recovery](backup-recovery.md).
+* `make docker-clean` frees disk space that Docker no longer needs. See [Free disk space](#free-disk-space).
 * `make restore d=backups/FOLDER` restores one of those folders after you confirm.
 * `make test` runs the tests that need no Docker. See [Contributing](../CONTRIBUTING.md) for the packages.
 * `make lint` runs `ruff` for real errors only.
@@ -89,3 +90,41 @@ curl -X POST http://127.0.0.1:8080/api/v1/enrich \
 * [Environment variables](environment.md)
 * [Backup and recovery](backup-recovery.md)
 * [Troubleshooting](troubleshooting/index.md)
+
+## Free disk space
+
+Docker keeps build cache and old image layers after every rebuild, and they add up fast. Run this to clear them.
+
+```bash
+make docker-clean
+```
+
+The script `scripts/docker-clean.sh` removes only these items, and Docker rebuilds or recreates each one when needed.
+
+* Build cache older than three days. Set `CLEAN_CACHE_AGE`, for example `CLEAN_CACHE_AGE=24h make docker-clean`, to change the age.
+* Dangling images, the old layers a rebuild leaves behind.
+* Stopped Silver Scan containers older than a day, such as finished one off tools.
+
+It never removes volumes, running containers, or images that a container uses. Your scans, threat intel data, and MISP data stay safe.
+
+### Clean up every week on a Mac
+
+A launch agent can run the cleanup every Sunday at 03.00 and once at login. macOS does not let background jobs read the Documents folder, so the agent runs a copy of the script from `~/Library/Application Support/silver-scan`.
+
+1. Copy the script.
+
+   ```bash
+   mkdir -p ~/Library/Application\ Support/silver-scan
+   cp scripts/docker-clean.sh ~/Library/Application\ Support/silver-scan/
+   ```
+
+2. Create `~/Library/LaunchAgents/com.silverscan.docker-clean.plist` that runs that copy with `StartCalendarInterval` set to `Weekday 0`, `Hour 3`, `Minute 0`, and `RunAtLoad` set to `true`.
+3. Load it.
+
+   ```bash
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.silverscan.docker-clean.plist
+   ```
+
+Each run writes one line to `~/Library/Logs/silver-scan-docker-clean.log` with the space it freed. To stop it, run `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.silverscan.docker-clean.plist`.
+
+On Linux, add `0 3 * * 0 cd /path/to/silver-scan && make docker-clean` with `crontab -e`.
