@@ -2,7 +2,7 @@
 # base and the official NSA release zip (arch independent, pure Java + native decompiler for x86_64/arm64).
 #
 # Base image pinned by digest. To update: `docker buildx imagetools inspect eclipse-temurin:21-jdk`.
-FROM eclipse-temurin:21-jdk@sha256:c861c938f5ca89b5f2c22ac53d1dc270a1b029bace4fbccb6aa7966d569656d0
+FROM eclipse-temurin:24-jdk@sha256:7493205ffe6caa8074fa8a06a276bb1c5ac41d3dd0fd43a0db66d7f776e80b3e
 
 ARG GHIDRA_VERSION=11.3.1
 ARG GHIDRA_DATE=20250219
