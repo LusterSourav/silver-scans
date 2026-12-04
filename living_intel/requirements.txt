@@ -1,39 +1,13 @@
-# Living Threat Intelligence Platform Requirements
+# Living Threat Intelligence Platform runtime requirements (pinned)
+# Development and test tools live in requirements-dev.txt and are not installed in the image.
+# Dependencies that no module imports (aioredis, aiofiles, psycopg2-binary, PyYAML, python-dotenv,
+# semver, pymisp, stix2, taxii2-client) were removed to shrink the attack surface. MISP, OpenCTI and
+# TAXII are spoken over plain HTTPS with aiohttp.
 
-# Core dependencies
 aiohttp==3.14.4
 aiohttp-cors==0.7.0
 asyncpg==0.29.0
 redis==5.2.0
-aioredis==2.0.1
-
-# Feed processing
-aiofiles==24.1.0
 certifi==2026.10.18
 websockets==13.1
-
-# GeoIP
 geoip2==4.8.0
-
-# STIX/TAXII
-stix2==3.0.2
-taxii2-client==2.2.0
-
-# MISP
-pymisp==2.4.185
-
-# Database
-psycopg2-binary==2.9.9
-
-# Utilities
-python-dotenv==1.2.2
-PyYAML==6.0.1
-semver==3.0.2
-
-# Development
-pytest==9.0.3
-pytest-asyncio==0.23.3
-pytest-cov==5.0.0
-black==26.10.1
-ruff==0.4.4
-mypy==1.10.0
