@@ -7,7 +7,9 @@ WORKDIR /srv
 COPY requirements-demo.txt .
 RUN pip install --no-cache-dir --no-compile -r requirements-demo.txt
 
-COPY app/__init__.py app/config.py app/auth.py app/dashboard.py app/log_filters.py app/protection.py app/test_dashboard.py app/
+# The whole app package, so a new import in the dashboard code can never break the demo.
+# It holds only code. .dockerignore keeps secrets, data and caches out of the image.
+COPY app app
 COPY scripts/demo_dashboard.py scripts/
 COPY ui/index.html ui/styles.css ui/main.js ui/app.js ui/
 COPY ui/assets ui/assets
