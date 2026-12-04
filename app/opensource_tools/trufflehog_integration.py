@@ -1,13 +1,14 @@
 """
-TruffleHog Integration - Secrets detection
+TruffleHog integration for secrets detection
 Open source alternative to GitGuardian, GitHub Secret Scanning
 """
 import asyncio
 import logging
 import json
-from typing import Dict, List, Optional, Any
+from typing import Dict
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ class TruffleHogIntegration(OpenSourceToolBase):
             if options.get('only_verified', False):
                 cmd.append('--only-verified')
             
-            proc = await asyncio.create_subprocess_exec(
+            proc = await safe_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
