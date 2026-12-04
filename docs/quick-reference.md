@@ -101,7 +101,7 @@ make docker-clean
 
 The script `scripts/docker-clean.sh` removes only these items, and Docker rebuilds or recreates each one when needed.
 
-* Build cache older than three days. Set `CLEAN_CACHE_AGE`, for example `CLEAN_CACHE_AGE=24h make docker-clean`, to change the age.
+* Build cache older than one day. Set `CLEAN_CACHE_AGE` to change the age, for example `CLEAN_CACHE_AGE=0h make docker-clean` clears all of it right after a rebuild.
 * Dangling images, the old layers a rebuild leaves behind.
 * Stopped Silver Scan containers older than a day, such as finished one off tools.
 
