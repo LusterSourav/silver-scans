@@ -50,3 +50,24 @@ def test_rejected_github_token_falls_back_to_anonymous(monkeypatch):
     assert asyncio.run(run()) == 200
     assert "Authorization" not in calls[-1]
     assert "github_advisories_live" in live_mod.OPTIONAL_TOKEN_FEEDS
+
+
+def test_large_error_page_reports_status_not_size_error():
+    from living_intel.security import read_limited
+
+    class Resp:
+        content_length = 20000
+        async def read(self):
+            return b"x" * 20000
+
+    data = asyncio.run(read_limited(Resp(), 4096, truncate=True))
+    assert len(data) == 4096
+
+
+def test_legacy_cve_download_is_off_by_default(monkeypatch):
+    from living_intel.auto_updater import AutoUpdater
+    monkeypatch.delenv("LIVING_INTEL_LEGACY_CVE_FEED", raising=False)
+    updater = AutoUpdater.__new__(AutoUpdater)
+    updater.running = True
+    assert asyncio.run(updater._check_cve_update()) is None
+    assert asyncio.run(updater._update_cve_loop()) is None
