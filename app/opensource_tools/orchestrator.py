@@ -4,7 +4,7 @@ Coordinates all open source security tools for comprehensive analysis
 """
 import asyncio
 import logging
-from typing import Dict, List, Optional, Any, Callable
+from typing import Dict, List, Optional
 from dataclasses import dataclass, field
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
@@ -202,7 +202,6 @@ class OpenSourceOrchestrator:
         """Export scan report"""
         if format == "json":
             import json
-            from datetime import datetime
             
             # Convert to serializable format
             data = {
@@ -235,7 +234,7 @@ class OpenSourceOrchestrator:
     
     def _export_markdown(self, result: ScanResult) -> str:
         """Export report as Markdown"""
-        md = f"# Security Scan Report\n\n"
+        md = "# Security Scan Report\n\n"
         md += f"**Target:** {result.target}\n"
         md += f"**Scan Duration:** {result.duration:.1f}s\n"
         md += f"**Tools Run:** {len(result.tool_results)}\n"
