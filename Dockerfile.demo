@@ -1,0 +1,18 @@
+# Public demo of the Silver Scan web UI with fake scans. It runs no scanners and holds no real keys.
+# Base image pinned by digest, same value as Dockerfile.api and Dockerfile.worker
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+
+RUN groupadd -r -g 10001 demo && useradd -r -u 10001 -g demo -m demo
+WORKDIR /srv
+COPY requirements-demo.txt .
+RUN pip install --no-cache-dir --no-compile -r requirements-demo.txt
+
+COPY app/__init__.py app/config.py app/auth.py app/dashboard.py app/log_filters.py app/protection.py app/test_dashboard.py app/
+COPY scripts/demo_dashboard.py scripts/
+COPY ui/index.html ui/styles.css ui/main.js ui/app.js ui/
+COPY ui/assets ui/assets
+
+ENV DEMO_HOST=0.0.0.0 PORT=8099 PYTHONUNBUFFERED=1
+USER 10001:10001
+EXPOSE 8099
+CMD ["python", "scripts/demo_dashboard.py"]
