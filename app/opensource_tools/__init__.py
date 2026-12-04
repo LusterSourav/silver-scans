@@ -1,49 +1,42 @@
 """
 Open Source Security Tools Integration for Silver Scan
-Comprehensive open-source alternatives to premium mobile security tools
+Comprehensive open source alternatives to premium mobile security tools
 """
-from .mobsf_integration import MobSFIntegration
-from .frida_integration import FridaIntegration
-from .drozer_integration import DrozerIntegration
-from .objection_integration import ObjectionIntegration
-from .cuckoo_integration import CuckooIntegration
-from .dependency_check_integration import DependencyCheckIntegration
-from .trufflehog_integration import TruffleHogIntegration
-from .ghidra_integration import GhidraIntegration
-from .radare2_integration import Radare2Integration
-from .jadx_integration import JADXIntegration
-from .apktool_integration import ApktoolIntegration
-from .misp_integration import MISPIntegration
-from .opencti_integration import OpenCTIIntegration
-from .yeti_integration import YetiIntegration
-from .cve_search_integration import CVESearchIntegration
-from .dependency_check_integration import DependencyCheckIntegration
-from .grype_integration import GrypeIntegration
-from .trivy_integration import TrivyIntegration
-from .gitleaks_integration import GitLeaksIntegration
-from .detect_secrets_integration import DetectSecretsIntegration
-from .proguard_integration import ProGuardIntegration
-from .radare2_integration import Radare2Integration
 
-__all__ = [
-    "MobSFIntegration",
-    "FridaIntegration",
-    "DrozerIntegration",
-    "ObjectionIntegration",
-    "CuckooIntegration",
-    "DependencyCheckIntegration",
-    "TruffleHogIntegration",
-    "GhidraIntegration",
-    "Radare2Integration",
-    "JADXIntegration",
-    "ApktoolIntegration",
-    "MISPIntegration",
-    "OpenCTIIntegration",
-    "YetiIntegration",
-    "CVESearchIntegration",
-    "GrypeIntegration",
-    "TrivyIntegration",
-    "GitLeaksIntegration",
-    "DetectSecretsIntegration",
-    "ProGuardIntegration",
-]
+# The integrations are imported on first use. Importing this package for a helper such as safe_io
+# then does not start the tool probes that some integration modules run at import time.
+import importlib
+
+_EXPORTS = {
+    "MobSFIntegration": ".mobsf_integration",
+    "FridaIntegration": ".frida_integration",
+    "DrozerIntegration": ".drozer_integration",
+    "ObjectionIntegration": ".objection_integration",
+    "CuckooIntegration": ".cuckoo_integration",
+    "DependencyCheckIntegration": ".dependency_check_integration",
+    "TruffleHogIntegration": ".trufflehog_integration",
+    "GhidraIntegration": ".ghidra_integration",
+    "Radare2Integration": ".radare2_integration",
+    "JADXIntegration": ".jadx_integration",
+    "ApktoolIntegration": ".apktool_integration",
+    "MISPIntegration": ".misp_integration",
+    "OpenCTIIntegration": ".opencti_integration",
+    "YetiIntegration": ".yeti_integration",
+    "CVESearchIntegration": ".cve_search_integration",
+    "GrypeIntegration": ".grype_integration",
+    "TrivyIntegration": ".trivy_integration",
+    "GitLeaksIntegration": ".gitleaks_integration",
+    "DetectSecretsIntegration": ".detect_secrets_integration",
+    "ProGuardIntegration": ".proguard_integration",
+}
+
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name):
+    module = _EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module, __name__), name)
+    globals()[name] = value
+    return value
