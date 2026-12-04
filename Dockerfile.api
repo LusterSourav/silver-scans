@@ -1,29 +1,57 @@
-FROM python:3.12-slim
+# API image. Multi stage build: the compiler stays in the builder stage, the final image has only
+# the Python environment, libmagic and the app. It runs as the fixed uid 10001, the same uid as
+# the worker, so the worker can read and delete the uploads that the API writes into ./data.
+#
+# The base image is pinned by digest (same value as Dockerfile.worker). To update, run
+# `docker buildx imagetools inspect python:3.12-slim` and change it in both files.
+ARG PYTHON_IMAGE=python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
-# Create non-root user
-RUN groupadd -r appuser && useradd -r -g appuser appuser
+# ---------------------------------------------------------------- stage 1: build the Python packages
+FROM ${PYTHON_IMAGE} AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends gcc build-essential libssl-dev libffi-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt /requirements.txt
+RUN python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir -r /requirements.txt
+
+# ---------------------------------------------------------------- stage 2: runtime
+FROM ${PYTHON_IMAGE}
+
+# Fixed ids make volume permissions predictable. Keep them equal to Dockerfile.worker.
+RUN groupadd -r -g 10001 appuser && useradd -r -u 10001 -g appuser -m -d /home/appuser -s /usr/sbin/nologin appuser
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    openjdk-21-jre-headless \
-    yara \
-    curl \
+# libmagic1 is the shared library behind python-magic. No compiler, curl, wget or Java here:
+# the API only queues scans, the worker runs the analysis tools.
+RUN apt-get update && apt-get install -y --no-install-recommends libmagic1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt /requirements.txt
-RUN pip install --no-cache-dir -r /requirements.txt
+COPY --from=builder /opt/venv /opt/venv
+
+ENV PATH=/opt/venv/bin:$PATH \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/home/appuser
 
 # Copy app to /app/app for proper module structure (app.main)
 COPY app /app/app
-RUN chown -R appuser:appuser /app
+# Web UI, runtime files only (sources, tools and poster stay out of the image)
+COPY ui/index.html ui/styles.css ui/main.js ui/app.js /app/ui/
+COPY ui/assets /app/ui/assets
+# The code is owned by root and read only for the service user. Only the home folder is writable.
+RUN chown -R appuser:appuser /home/appuser
 
-USER appuser
+USER 10001:10001
 
 EXPOSE 8000
 
+# The probe needs no extra tools. It sends "Host: localhost:8000", which the Host header check
+# accepts as long as ALLOWED_HOSTS is empty or contains localhost (docker-compose.yml default).
 HEALTHCHECK --interval=30s --timeout=10s --start-period=40s --retries=3 \
-    CMD curl -f http://localhost:8000/health || exit 1
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
 
-# Use python -m uvicorn to ensure proper module resolution
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# python -m uvicorn keeps module resolution simple. --no-server-header hides the uvicorn version.
+# Proxy headers: uvicorn trusts them only from 127.0.0.1 by default, and the app has its own
+# TRUST_PROXY_HEADERS / TRUSTED_PROXY_HOPS handling, so no extra proxy flag is set here.
+CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-server-header"]
