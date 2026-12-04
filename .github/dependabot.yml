@@ -1,22 +1,27 @@
+# Weekly dependency updates. Each ecosystem gets one grouped pull request for routine
+# updates, so CI runs once per ecosystem and not once per package. Security fixes still
+# arrive as soon as they are published. The cooldown skips releases younger than three days,
+# which avoids pulling in a version that is yanked or compromised right after release.
 version: 2
 updates:
   - package-ecosystem: "pip"
-    directory: "/"
+    directories: ["/", "/living_intel"]
     schedule:
       interval: "weekly"
       day: "monday"
       time: "04:00"
-    open-pull-requests-limit: 10
-    labels:
-      - "dependencies"
-      - "python"
+    cooldown:
+      default-days: 3
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "python"]
     groups:
-      security-updates:
+      python-security:
+        applies-to: security-updates
         patterns: ["*"]
-        update-types: ["security-update"]
-      minor-updates:
+      python-routine:
+        applies-to: version-updates
         patterns: ["*"]
-        update-types: ["minor"]
+        update-types: ["minor", "patch"]
     ignore:
       - dependency-name: "uvicorn"
         versions: [">=0.31.0"]
@@ -25,14 +30,31 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    labels:
-      - "dependencies"
-      - "github-actions"
+    cooldown:
+      default-days: 3
+    labels: ["dependencies", "github-actions"]
+    groups:
+      actions:
+        patterns: ["*"]
 
   - package-ecosystem: "docker"
-    directory: "/"
+    directories: ["/", "/living_intel"]
     schedule:
       interval: "weekly"
-    labels:
-      - "dependencies"
-      - "docker"
+    cooldown:
+      default-days: 3
+    labels: ["dependencies", "docker"]
+    groups:
+      docker:
+        patterns: ["*"]
+
+  - package-ecosystem: "npm"
+    directory: "/ui"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 3
+    labels: ["dependencies", "ui"]
+    groups:
+      ui:
+        patterns: ["*"]
