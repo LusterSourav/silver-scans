@@ -5,9 +5,9 @@ rule Pegasus_Spyware_Indicators {
         severity = "critical"
     strings:
         $pegasus1 = "com.pegasus" ascii wide
-        $pegasus2 = "Pegasus" ascii wide
         $pegasus3 = "NSO Group" ascii wide
     condition:
+        // The bare word "Pegasus" is dropped, benign libraries and apps use that name
         any of them
 }
 
@@ -17,10 +17,10 @@ rule Predator_Spyware_Indicators {
         author = "Mobile Forensics Scanner"
         severity = "critical"
     strings:
-        $predator1 = "Predator" ascii wide
         $predator2 = "Cytrox" ascii wide
     condition:
-        any of them
+        // The bare word "Predator" is a common app and game name, so only the vendor name counts
+        $predator2
 }
 
 rule Generic_Malware_Patterns {
@@ -33,7 +33,7 @@ rule Generic_Malware_Patterns {
         $device_admin = "android.app.admin.DeviceAdminReceiver" ascii
         $accessibility = "android.accessibilityservice.AccessibilityService" ascii
         $overlay = "SYSTEM_ALERT_WINDOW" ascii
-        $root_check = "su" ascii
+        $root_check = "/system/xbin/su" ascii
         $frida = "frida" ascii wide
         $xposed = "Xposed" ascii wide
         $magisk = "magisk" ascii wide
@@ -51,9 +51,12 @@ rule Suspicious_Network_Indicators {
         $c2_pattern1 = "command" ascii
         $c2_pattern2 = "control" ascii
         $c2_pattern3 = "beacon" ascii
-        $hardcoded_ip = /[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/
+        // Anchored on the scheme so YARA has a long atom, the old pattern started with a digit class
+        $hardcoded_ip = /https?:\/\/[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}/ ascii
     condition:
-        2 of them
+        // "command" and "control" alone appear in nearly every app, and so do bare .onion strings in Tor aware
+        // libraries, so a network indicator and a C2 word must occur together
+        ($tor or $hardcoded_ip) and 1 of ($c2_pattern*)
 }
 
 rule Data_Exfiltration_Indicators {
