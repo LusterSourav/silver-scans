@@ -1,15 +1,14 @@
 """
-Objection Integration - Runtime mobile exploration
+Objection integration for runtime mobile exploration
 Open source alternative to NowSecure runtime analysis
 """
 import asyncio
 import logging
 import json
-import tempfile
-import os
-from typing import Dict, List, Optional, Any
+from typing import Dict, List
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +114,7 @@ class ObjectionIntegration(OpenSourceToolBase):
                 'objection', '-g', package, 'explore', '-q', command
             ]
             
-            proc = await asyncio.create_subprocess_exec(
+            proc = await safe_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
