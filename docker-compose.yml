@@ -1,121 +1,319 @@
-version: "3.9"
+# Silver Scan stack. Profiles: intel (core), tools (on demand scanners), re (ghidra).
+#
+# Network layout
+#   data  internal network, no route to the internet. Holds redis, mongo and postgres.
+#         Only api, worker, scheduler and living-intel join it.
+#   edge  normal bridge with outbound access. Holds every service that publishes a port
+#         or must reach the internet (feeds, MobSF, MISP, tool installers).
+# Published ports always bind 127.0.0.1. Docker ignores host firewalls (UFW) for published
+# ports, so never change a binding to 0.0.0.0 without a reverse proxy in front.
+#
+# Images are pinned to tag and digest. Dependabot (docker-compose ecosystem) proposes updates.
+# To check a tag by hand: docker buildx imagetools inspect <image>:<tag>
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# Applied to every service: no privilege gain through setuid binaries, no Linux capabilities
+# unless a service adds back the few it needs, and rotated logs.
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging: *logging
+
+# Shared settings of api, worker and scheduler.
+# MONGO_URL uses the admin account until MONGO_APP_USER, MONGO_APP_PASSWORD and MONGO_AUTH_DB
+# are set in .env. Run "make mongo-app-user" to create the least privilege user and set them.
+# Both forms carry timeouts, so a dead database fails in 10 s instead of hanging a request.
+x-app-env: &app-env
+  REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/0
+  MONGO_URL: mongodb://${MONGO_APP_USER:-admin}:${MONGO_APP_PASSWORD:-${MONGO_PASSWORD:-}}@mongo:27017/?authSource=${MONGO_AUTH_DB:-admin}&serverSelectionTimeoutMS=10000&socketTimeoutMS=60000
+  MONGO_DB: forensics
+  RETENTION_DAYS: ${RETENTION_DAYS:-30}
+  SCAN_RETENTION_DAYS: ${SCAN_RETENTION_DAYS:-90}
+  AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-365}
+  DELETE_AFTER_SCAN: ${DELETE_AFTER_SCAN:-true}
+  SHARE_SAMPLES_EXTERNALLY: ${SHARE_SAMPLES_EXTERNALLY:-false}
+  HASH_LOOKUPS_ENABLED: ${HASH_LOOKUPS_ENABLED:-false}
+  LIVING_INTEL_URL: http://living-intel:8080
+  LIVING_INTEL_API_KEY: ${LIVING_INTEL_API_KEY:?set LIVING_INTEL_API_KEY in .env}
+  # Read by app/celery_app.py in the API, worker and scheduler, so they must agree
+  SCAN_SOFT_TIME_LIMIT: ${SCAN_SOFT_TIME_LIMIT:-3300}
+  SCAN_HARD_TIME_LIMIT: ${SCAN_HARD_TIME_LIMIT:-3600}
+  RESULT_EXPIRES_SECONDS: ${RESULT_EXPIRES_SECONDS:-86400}
+  PYTHONDONTWRITEBYTECODE: "1"
 
 services:
   api:
+    <<: *hardening
     build:
       context: .
       dockerfile: Dockerfile.api
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
-      - REDIS_URL=redis://:redis_secure_password_change_me@redis:6379/0
-      - MONGO_URL=mongodb://admin:${MONGO_PASSWORD}@mongo:27017
-      - MONGO_DB=forensics
-      - VT_API_KEY=
-      - SECRET_KEY=${SECRET_KEY}
-      - MOBSF_URL=http://mobsf:8000
-      - MOBSF_API_KEY=
-      - LIVING_INTEL_URL=http://living-intel:8080
+      <<: *app-env
+      VT_API_KEY: ${VT_API_KEY:-}
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY}
+      MOBSF_URL: http://mobsf:8000
+      MOBSF_API_KEY: ${MOBSF_API_KEY:-}
+      MISP_URL: ${MISP_URL:-}
+      API_KEYS: ${API_KEYS:-}
+      MISP_CA_CERT: ${MISP_CA_CERT:-}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-200}
+      # Host header allow list. The healthcheck uses localhost, so keep it in the list.
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      # Reject APK uploads whose zip end record is missing (truncated or crafted files)
+      STRICT_APK_CHECK: ${STRICT_APK_CHECK:-true}
+      ALLOW_OPEN_DEV: ${ALLOW_OPEN_DEV:-false}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-120}
+      UPLOAD_LIMIT_PER_HOUR: ${UPLOAD_LIMIT_PER_HOUR:-20}
+      AUTH_FAIL_LIMIT: ${AUTH_FAIL_LIMIT:-10}
+      AUTH_LOCKOUT_SECONDS: ${AUTH_LOCKOUT_SECONDS:-900}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
+      DASHBOARD_CACHE_SECONDS: ${DASHBOARD_CACHE_SECONDS:-10}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      BLOCK_EMPTY_USER_AGENT: ${BLOCK_EMPTY_USER_AGENT:-true}
     depends_on:
-      - redis
-      - mongo
-      - mobsf
-      - living-intel
+      redis:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      mobsf:
+        # MobSF is slow to start and optional for a scan, so an unhealthy MobSF only warns
+        condition: service_healthy
+        required: false
+      living-intel:
+        condition: service_healthy
     volumes:
-      - ./app:/app/app
+      # Source is mounted read only. Rebuild the image to ship code changes to production.
+      - ./app:/app/app:ro
+      - ./ui:/app/ui:ro
       - ./data:/data
-      - ./rules:/app/rules
+      - ./rules:/app/rules:ro
+      # Optional CA file for a self signed MISP, for example MISP_CA_CERT=/certs/misp-ca.pem
+      - ./certs:/certs:ro
+    networks:
+      - data
+      - edge
     profiles:
       - intel
+    restart: unless-stopped
+    read_only: true
+    # Starlette spools uploads above 1 MB to /tmp before the app moves them to /data, so the
+    # tmpfs must hold one full upload (MAX_UPLOAD_MB, default 200). It counts toward the memory limit.
+    tmpfs:
+      - /tmp:size=512m
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+          cpus: '1'
+          pids: 256
+        reservations:
+          memory: 512M
+          cpus: '0.5'
 
   worker:
+    <<: *hardening
     build:
       context: .
       dockerfile: Dockerfile.worker
     environment:
-      - REDIS_URL=redis://:redis_secure_password_change_me@redis:6379/0
-      - MONGO_URL=mongodb://admin:${MONGO_PASSWORD}@mongo:27017
-      - MONGO_DB=forensics
-      - VT_API_KEY=
-      - MOBSF_URL=http://mobsf:8000
-      - MOBSF_API_KEY=
-      - JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64
-      - PATH=/usr/lib/jvm/java-21-openjdk-arm64/bin:/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-      - LIVING_INTEL_URL=http://living-intel:8080
+      <<: *app-env
+      VT_API_KEY: ${VT_API_KEY:-}
+      MOBSF_URL: http://mobsf:8000
+      MOBSF_API_KEY: ${MOBSF_API_KEY:-}
+      JAVA_HOME: /usr/lib/jvm/default-java
+      PATH: /opt/venv/bin:/usr/lib/jvm/default-java/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
+      API_KEYS: ${API_KEYS:-}
+      # Scan limits, see docs and app/config.py. The defaults match the code defaults.
+      SCAN_MAX_UNCOMPRESSED_MB: ${SCAN_MAX_UNCOMPRESSED_MB:-1024}
+      SCAN_MAX_ENTRY_MB: ${SCAN_MAX_ENTRY_MB:-128}
+      SCAN_MAX_COMPRESSION_RATIO: ${SCAN_MAX_COMPRESSION_RATIO:-200}
+      SCAN_MAX_TOOL_DIR_MB: ${SCAN_MAX_TOOL_DIR_MB:-2048}
+      SCAN_JAVA_OPTS: ${SCAN_JAVA_OPTS:--Xmx1536m}
+      WORKER_MAX_MEMORY_KB: ${WORKER_MAX_MEMORY_KB:-1536000}
     depends_on:
-      - redis
-      - mongo
-      - mobsf
-      - living-intel
+      redis:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      mobsf:
+        # MobSF is slow to start and optional for a scan, so an unhealthy MobSF only warns
+        condition: service_healthy
+        required: false
+      living-intel:
+        condition: service_healthy
     volumes:
-      - ./app:/app/app
+      - ./app:/app/app:ro
+      # The worker runs as uid 10001, the same uid as the API, so it can read and delete uploads.
+      # On Linux hosts run: sudo chown -R 10001:10001 ./data
       - ./data:/data
-      - ./rules:/app/rules
-      - ./data:/data
+      - ./rules:/app/rules:ro
+      # Home of uid 10001: apktool framework files, MVT indicator files (the daily refresh
+      # updates them). A named volume keeps them across restarts. Docker fills it from the
+      # image the first time.
+      - worker_home:/home/appuser
+    networks:
+      - data
+      - edge
     profiles:
       - intel
+    restart: unless-stopped
+    read_only: true
+    # Decompiler output and unpacked archives go to /tmp. The tmpfs size is an upper bound,
+    # SCAN_MAX_UNCOMPRESSED_MB limits one scan. The tmpfs counts toward the memory limit.
+    tmpfs:
+      - /tmp:size=2g
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.celery_app inspect ping -d celery@$$HOSTNAME -t 15 | grep -q pong"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: 6G
+          cpus: '2'
+          pids: 1024
+        reservations:
+          memory: 2G
+          cpus: '1'
 
   scheduler:
+    <<: *hardening
     build:
       context: .
       dockerfile: Dockerfile.worker
-    command: celery -A app.celery_app beat --loglevel=info
+    # The schedule file goes to tmpfs because the root filesystem is read only
+    command: celery -A app.celery_app beat --loglevel=info --schedule /tmp/celerybeat-schedule
+    working_dir: /app
     environment:
-      - REDIS_URL=redis://:redis_secure_password_change_me@redis:6379/0
-      - MONGO_URL=mongodb://admin:${MONGO_PASSWORD}@mongo:27017
-      - MONGO_DB=forensics
-      - JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64
-      - PATH=/usr/lib/jvm/java-21-openjdk-arm64/bin:/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-      - LIVING_INTEL_URL=http://living-intel:8080
+      <<: *app-env
+      JAVA_HOME: /usr/lib/jvm/default-java
+      PATH: /opt/venv/bin:/usr/lib/jvm/default-java/bin:/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin
     depends_on:
-      - redis
-      - mongo
-      - living-intel
+      redis:
+        condition: service_healthy
+      mongo:
+        condition: service_healthy
+      living-intel:
+        condition: service_healthy
+    volumes:
+      - ./app:/app/app:ro
+      - ./data:/data
+      - ./rules:/app/rules:ro
+    # data only: beat sends tasks through redis and needs no internet access
+    networks:
+      - data
     profiles:
       - intel
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+          pids: 128
+        reservations:
+          memory: 256M
+          cpus: '0.25'
 
   mobsf:
-    image: opensecurity/mobile-security-framework-mobsf:latest
+    <<: *hardening
+    image: opensecurity/mobile-security-framework-mobsf:v4.6.9@sha256:14646df326970ba21558c3c67e0a4ab9e9d92f7938ecb7b1a780c8cc536e16b0
     ports:
-      - "127.0.0.1:8001:8000"  # Restricted to localhost only
+      - "127.0.0.1:8001:8000"
     environment:
-      - MOBSF_API_KEY=
+      MOBSF_API_KEY: ${MOBSF_API_KEY:-}
     volumes:
       - mobsf_data:/home/mobsf/.MobSF
+    # Tested with cap_drop ALL and no-new-privileges (starts, answers on port 8000). Not read only:
+    # MobSF writes to its own tree. It runs as uid 9901 already.
+    # edge: MobSF fetches signatures and Play Store data. Change the default web UI login
+    # (mobsf / mobsf) after the first start, see docs/deployment.md.
+    networks:
+      - edge
     profiles:
       - intel
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '1'
+          pids: 512
+        reservations:
+          memory: 1G
+          cpus: '0.5'
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
 
   living-intel:
+    <<: *hardening
     build:
       context: ./living_intel
       dockerfile: Dockerfile
     ports:
-      - "127.0.0.1:8080:8080"  # Restricted to localhost only
+      - "127.0.0.1:8080:8080"
     environment:
-      - DATABASE_URL=postgresql://living_intel:${POSTGRES_PASSWORD}@postgres:5432/living_intel
-      - REDIS_URL=redis://:redis_secure_password_change_me@redis:6379/1
-      - VT_API_KEY=
-      - OTX_API_KEY=
-      - GITHUB_TOKEN=${GITHUB_TOKEN}
-      - MISP_URL=
-      - MISP_KEY=
-      - OPENCTI_URL=
-      - OPENCTI_TOKEN=
-      - TAXII_URL=
-      - TAXII_USER=
-      - TAXII_PASS=
-      - MAXMIND_ACCOUNT_ID=
-      - MAXMIND_LICENSE_KEY=
-      - HYBRID_ANALYSIS_API_KEY=
-      - GREYNOISE_API_KEY=
-      - SHODAN_API_KEY=
-      - PASSIVETOTAL_USERNAME=
-      - PASSIVETOTAL_API_KEY=
-      - URLHAUS_API_KEY=
-      - NVD_API_KEY=
-      - LIVING_INTEL_HOST=0.0.0.0
-      - LIVING_INTEL_PORT=8080
-      - LOG_LEVEL=INFO
+      DATABASE_URL: postgresql://living_intel:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/living_intel
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/1
+      VT_API_KEY: ${VT_API_KEY:-}
+      OTX_API_KEY: ${OTX_API_KEY:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      MISP_URL: ${MISP_URL:-}
+      MISP_KEY: ${MISP_KEY:-}
+      OPENCTI_URL: ${OPENCTI_URL:-}
+      OPENCTI_TOKEN: ${OPENCTI_TOKEN:-}
+      TAXII_URL: ${TAXII_URL:-}
+      TAXII_USER: ${TAXII_USER:-}
+      TAXII_PASS: ${TAXII_PASS:-}
+      TAXII_COLLECTIONS: ${TAXII_COLLECTIONS:-}
+      MAXMIND_ACCOUNT_ID: ${MAXMIND_ACCOUNT_ID:-}
+      MAXMIND_LICENSE_KEY: ${MAXMIND_LICENSE_KEY:-}
+      HYBRID_ANALYSIS_API_KEY: ${HYBRID_ANALYSIS_API_KEY:-}
+      GREYNOISE_API_KEY: ${GREYNOISE_API_KEY:-}
+      SHODAN_API_KEY: ${SHODAN_API_KEY:-}
+      PASSIVETOTAL_USERNAME: ${PASSIVETOTAL_USERNAME:-}
+      PASSIVETOTAL_API_KEY: ${PASSIVETOTAL_API_KEY:-}
+      URLHAUS_API_KEY: ${URLHAUS_API_KEY:-}
+      NVD_API_KEY: ${NVD_API_KEY:-}
+      LIVING_INTEL_API_KEY: ${LIVING_INTEL_API_KEY:?set LIVING_INTEL_API_KEY in .env}
+      LIVING_INTEL_CORS_ORIGINS: ${LIVING_INTEL_CORS_ORIGINS:-http://127.0.0.1:8000,http://localhost:8000}
+      LIVING_INTEL_HOST: 0.0.0.0
+      # Hardening flags, all off by default. See living_intel/.env.example for each one.
+      LIVING_INTEL_ALLOWED_HOSTS: ${LIVING_INTEL_ALLOWED_HOSTS:-}
+      # Path inside the container, for example /certs/misp-ca.pem (file in ./certs)
+      MISP_CA_CERT: ${MISP_CA_CERT:-}
+      LIVING_INTEL_ALLOW_INSECURE_TLS: ${LIVING_INTEL_ALLOW_INSECURE_TLS:-false}
+      LIVING_INTEL_ALLOW_API_UPDATES: ${LIVING_INTEL_ALLOW_API_UPDATES:-false}
+      LIVING_INTEL_ENABLE_EXTERNAL_PLUGINS: ${LIVING_INTEL_ENABLE_EXTERNAL_PLUGINS:-false}
+      LIVING_INTEL_PLUGIN_DIRS: ${LIVING_INTEL_PLUGIN_DIRS:-}
+      LIVING_INTEL_PLUGIN_ALLOWLIST: ${LIVING_INTEL_PLUGIN_ALLOWLIST:-}
+      LIVING_INTEL_ALLOW_API_ENV_AUTH: ${LIVING_INTEL_ALLOW_API_ENV_AUTH:-false}
+      LIVING_INTEL_MAX_BODY_BYTES: ${LIVING_INTEL_MAX_BODY_BYTES:-1048576}
+      LIVING_INTEL_MAX_FEED_BYTES: ${LIVING_INTEL_MAX_FEED_BYTES:-67108864}
+      LIVING_INTEL_MAX_BULK_ENRICH: ${LIVING_INTEL_MAX_BULK_ENRICH:-50}
+      LIVING_INTEL_CONNECT_ATTEMPTS: ${LIVING_INTEL_CONNECT_ATTEMPTS:-10}
+      LIVING_INTEL_PORT: "8080"
+      LOG_LEVEL: INFO
+      PYTHONDONTWRITEBYTECODE: "1"
     depends_on:
       postgres:
         condition: service_healthy
@@ -123,197 +321,534 @@ services:
         condition: service_healthy
     volumes:
       - ./living_intel/data:/app/data
-      - /usr/share/GeoIP:/usr/share/GeoIP:ro
+      # geoip-updater downloads the MaxMind databases into this folder
+      - ./living_intel/data/GeoIP:/usr/share/GeoIP:ro
+      # Optional CA file for a self signed MISP
+      - ./certs:/certs:ro
+    networks:
+      - data
+      - edge
     profiles:
       - intel
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+      # The image runs as uid 10001 (Dockerfile in living_intel/)
+      - /var/log/living_intel:size=64m,uid=10001,gid=10001,mode=0755
     deploy:
       resources:
         limits:
           memory: 2G
           cpus: '2'
+          pids: 256
         reservations:
           memory: 1G
           cpus: '1'
 
+  misp:
+    # Not hardened on purpose: cap_drop and no-new-privileges are NOT applied because they could
+    # not be tested (the image is 13 GB). The entrypoint starts Apache, MariaDB and Redis as
+    # root and uses sudo, which no-new-privileges blocks. Test on a spare host before enabling.
+    logging: *logging
+    build:
+      context: .
+      dockerfile: Dockerfile.misp-arm64
+    ports:
+      - "127.0.0.1:8443:443"
+    environment:
+      MISP_FQDN: localhost
+      MISP_EMAIL: ${MISP_ADMIN_EMAIL:-}
+      MISP_PASSWORD: ${MISP_ADMIN_PASSWORD:?set MISP_ADMIN_PASSWORD in .env}
+      MISP_DB_PASSWORD: ${MISP_DB_PASSWORD:?set MISP_DB_PASSWORD in .env}
+    volumes:
+      - misp_data:/var/lib/mysql
+      # Keeps the TLS certificate stable across recreates, so clients can trust it
+      - misp_certs:/etc/apache2/ssl
+    # MISP bundles its own MariaDB and Redis, so it needs neither postgres nor the data network.
+    networks:
+      - edge
+    profiles:
+      - intel
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '1'
+          pids: 1024
+        reservations:
+          memory: 1G
+          cpus: '0.5'
+    healthcheck:
+      test: ["CMD", "curl", "-k", "-f", "https://localhost:443"]
+      interval: 60s
+      timeout: 30s
+      retries: 5
+      start_period: 180s
+
   postgres:
-    image: postgres:16-alpine
+    <<: *hardening
+    image: postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    # Run as the postgres user from the start. The image entrypoint then skips its chown and
+    # privilege drop, which would need capabilities we removed.
+    user: postgres
+    # Clients must prove the password with SCRAM. The image already uses scram-sha-256 in
+    # pg_hba.conf for network clients, this makes new passwords hash with SCRAM as well.
+    command: ["postgres", "-c", "password_encryption=scram-sha-256"]
     environment:
       POSTGRES_DB: living_intel
       POSTGRES_USER: living_intel
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_INITDB_ARGS: "--encoding=UTF-8 --lc-collate=C --lc-ctype=C"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./living_intel/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-    # Port mapping removed - internal network only
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql:uid=70,gid=70,mode=0755
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U living_intel -d living_intel"]
       interval: 10s
       timeout: 5s
       retries: 5
+    networks:
+      - data
     profiles:
       - intel
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1'
+          pids: 256
+        reservations:
+          memory: 512M
+          cpus: '0.5'
 
   redis:
-    image: redis:7-alpine
-    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru --databases 16 --requirepass redis_secure_password_change_me
-    # Port mapping removed - internal network only
+    <<: *hardening
+    image: redis:7.4.12-alpine3.22@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    # The default user keeps the password and loses the commands that can wipe or reconfigure
+    # the server (FLUSHALL, FLUSHDB, KEYS, CONFIG, DEBUG, SHUTDOWN, REPLICAOF, MODULE and the
+    # rest of @dangerous). Redis documents rename-command as deprecated, ACLs replace it.
+    # The ACL file holds only the SHA-256 of the password and lives in tmpfs.
+    # volatile-lru evicts only keys that have a TTL, so queued Celery tasks are never dropped.
+    user: redis
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        hash="$$(printf '%s' "$$REDIS_PASSWORD" | sha256sum | cut -d' ' -f1)"
+        printf 'user default on #%s ~* &* +@all -@dangerous +info +client|setname +client|setinfo +client|id\n' "$$hash" > /tmp/users.acl
+        exec redis-server --aclfile /tmp/users.acl --protected-mode yes --appendonly yes --save "" \
+          --maxmemory 384mb --maxmemory-policy volatile-lru --databases 16
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
     volumes:
       - redis_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "redis_secure_password_change_me", "ping"]
+      # REDISCLI_AUTH keeps the password out of the process list
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
+    networks:
+      - data
     profiles:
       - intel
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+          pids: 64
+        reservations:
+          memory: 256M
+          cpus: '0.25'
 
   mongo:
-    image: mongo:7
-    # Port mapping removed - internal network only
+    <<: *hardening
+    image: mongo:7.0.48@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1
+    # Same reasoning as postgres: start as the mongodb user so the entrypoint needs no capabilities.
+    user: mongodb
+    # Keep the WiredTiger cache well under the container memory limit.
+    command: ["mongod", "--wiredTigerCacheSizeGB", "1", "--noscripting"]
     volumes:
       - mongo_data:/data/db
+      # Runs once, when MongoDB starts on an empty data volume. Creates the user that can
+      # read and write only the forensics database.
+      - ./scripts/mongo-app-user.js:/docker-entrypoint-initdb.d/20-app-user.js:ro
     environment:
-      - MONGO_INITDB_ROOT_USERNAME=admin
-      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_PASSWORD}
-      - MONGO_INITDB_DATABASE=forensics
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:?set MONGO_PASSWORD}
+      MONGO_INITDB_DATABASE: forensics
+      # Used by the init script on the first start of an empty data volume. Existing
+      # installs ignore it and use "make mongo-app-user" instead.
+      MONGO_APP_USER: ${MONGO_APP_USER:-silverscan_app}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:-}
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      # Connect through the service name. During first start the temporary server that runs
+      # the init scripts listens on localhost only, so this stays unhealthy until the real one is up.
+      test: ["CMD-SHELL", "mongosh --host mongo --quiet --eval \"db.adminCommand('ping').ok\" | grep -qx 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_period: 30s
+    networks:
+      - data
     profiles:
       - intel
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '1'
+          pids: 1024
+        reservations:
+          memory: 1G
+          cpus: '0.5'
 
-  # Open Source Security Tools
+  # GeoIP Updater. Runs once and exits.
+  geoip-updater:
+    <<: *hardening
+    image: maxmindinc/geoipupdate:v8.0.0@sha256:51e70dd6f16cd3e4d845ac02d09940b10772a75b9d741427d235a78570923c1d
+    environment:
+      GEOIPUPDATE_ACCOUNT_ID: ${MAXMIND_ACCOUNT_ID:-}
+      GEOIPUPDATE_LICENSE_KEY: ${MAXMIND_LICENSE_KEY:-}
+      GEOIPUPDATE_EDITION_IDS: GeoLite2-Country GeoLite2-City GeoLite2-ASN
+    volumes:
+      - ./living_intel/data/GeoIP:/usr/share/GeoIP
+    read_only: true
+    tmpfs:
+      - /tmp
+    networks:
+      - edge
+    profiles:
+      - intel
+    restart: "no"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+          pids: 64
+
+  # ============================================================
+  # ON DEMAND SECURITY TOOLS (docker compose --profile tools up -d <name>)
+  # Images without a startup install need no capabilities. Tools that install packages at
+  # start add back the few capabilities apt and dpkg use. Tools that scan local files only
+  # (gitleaks, trufflehog, radare2) have no network at all.
+  # ============================================================
+
+  # Grype vulnerability scanner. Needs the internet for its vulnerability database.
   grype:
-    image: anchore/grype:latest
+    <<: *hardening
+    image: anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c
     environment:
-      - GRYPE_DB_AUTO_UPDATE=true
+      GRYPE_DB_AUTO_UPDATE: "true"
     volumes:
       - ./data:/data
       - ./app/opensource_tools/rules:/rules
+    networks:
+      - edge
     profiles:
-      - intel
       - tools
+    # anchore/grype image ENTRYPOINT is ["/grype"]; "grype" is not on PATH, so keep the image entrypoint.
+    command: ["--help"]
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '1'
+          pids: 256
 
+  # Trivy vulnerability scanner. Needs the internet for its databases.
   trivy:
-    image: aquasec/trivy:latest
+    <<: *hardening
+    image: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
     environment:
-      - TRIVY_DB_REPOSITORY=ghcr.io/aquasecurity/trivy-db:2
-      - TRIVY_JAVA_DB_REPOSITORY=ghcr.io/aquasecurity/trivy-java-db:1
+      TRIVY_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-db:2
+      TRIVY_JAVA_DB_REPOSITORY: ghcr.io/aquasecurity/trivy-java-db:1
     volumes:
       - ./data:/data
       - ./app/opensource_tools/rules:/rules
+    networks:
+      - edge
     profiles:
-      - intel
       - tools
+    entrypoint: ["trivy"]
+    command: ["--help"]
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '1'
+          pids: 256
 
+  # TruffleHog secret scanner. No network on purpose: with network access TruffleHog sends
+  # every secret it finds to the issuing service to verify it, which would leak sample data.
+  # Run it with --no-verification.
   trufflehog:
-    image: trufflesecurity/trufflehog:latest
+    <<: *hardening
+    image: trufflesecurity/trufflehog:3.100.1@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452
     volumes:
       - ./data:/data
+    network_mode: none
     profiles:
-      - intel
       - tools
+    entrypoint: ["trufflehog"]
+    command: ["--help"]
+    read_only: true
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1'
+          pids: 128
 
+  # GitLeaks secret scanner. Scans local files only, so it has no network.
   gitleaks:
-    image: zricethezav/gitleaks:latest
+    <<: *hardening
+    image: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
     volumes:
       - ./data:/data
+    network_mode: none
     profiles:
-      - intel
       - tools
+    entrypoint: ["gitleaks"]
+    command: ["--help"]
+    read_only: true
+    tmpfs:
+      - /tmp
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1'
+          pids: 128
 
+  # Detect Secrets secret scanner
   detect-secrets:
-    image: python:3.12-slim
-    command: pip install detect-secrets && tail -f /dev/null
+    <<: *hardening
+    image: python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    command: ["sh","-c","pip install --no-cache-dir detect-secrets==1.5.0 && exec tail -f /dev/null"]
     volumes:
       - ./data:/data
+    networks:
+      - edge
     profiles:
-      - intel
       - tools
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1'
+          pids: 128
 
+  # OWASP Dependency Check. Needs the internet for the NVD data.
   dependency-check:
-    image: owasp/dependency-check:latest
+    <<: *hardening
+    image: owasp/dependency-check:13.0.0@sha256:0e8f69ad5b00d62000937f4e57189812343f6903d9c83ee712012d51542a020a
     environment:
-      - DATA_DIRECTORY=/data
+      DATA_DIRECTORY: /data
     volumes:
       - ./data:/data
+    networks:
+      - edge
     profiles:
-      - intel
       - tools
+    command: ["--help"]
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: '2'
+          pids: 512
 
-  # ProGuard/R8 service
+  # ProGuard/R8
   proguard:
-    image: eclipse-temurin:21-jdk
-    command: apt-get update && apt-get install -y proguard && tail -f /dev/null
+    <<: *hardening
+    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:a6f73619f3c753f282c0c407c5b9b97ca0885745153883fe9aa3aa1c0ee5b22b
+    command: ["sh","-c","apt-get update && apt-get install -y --no-install-recommends proguard && exec tail -f /dev/null"]
+    cap_add: &apt-caps
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - FSETID
+      - SETUID
+      - SETGID
+      - KILL
     volumes:
       - ./data:/data
       - ./app/opensource_tools/proguard_templates:/templates
+    networks:
+      - edge
     profiles:
-      - intel
       - tools
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '1'
+          pids: 512
 
-  # YARA service
+  # YARA
   yara:
-    image: python:3.12-slim
-    command: apt-get update && apt-get install -y yara && tail -f /dev/null
+    <<: *hardening
+    image: python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    command: ["sh","-c","apt-get update && apt-get install -y --no-install-recommends yara && exec tail -f /dev/null"]
+    cap_add: *apt-caps
     volumes:
       - ./data:/data
       - ./app/opensource_tools/rules:/rules
+    networks:
+      - edge
     profiles:
-      - intel
       - tools
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1'
+          pids: 256
 
-  # Frida/Objection/Drozer runtime
+  # Frida/Objection/Drozer
   frida:
-    image: python:3.12-slim
-    command: pip install frida-tools objection drozer && tail -f /dev/null
+    <<: *hardening
+    image: python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    command: ["sh","-c","pip install --no-cache-dir frida-tools==14.13.2 objection==1.12.5; (pip install --no-cache-dir drozer==3.1.0 || (apt-get update && apt-get install -y --no-install-recommends gcc g++ libffi-dev libssl-dev && pip install --no-cache-dir drozer==3.1.0) || echo 'WARN: drozer install failed'); exec tail -f /dev/null"]
+    cap_add: *apt-caps
     volumes:
       - ./data:/data
+    networks:
+      - edge
     profiles:
-      - intel
       - tools
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1'
+          pids: 256
 
-  # Radare2 service
+  # Radare2. Analyses local files only, so it has no network.
   radare2:
-    image: radare/radare2:latest
-    command: tail -f /dev/null
+    <<: *hardening
+    image: radare/radare2:6.2.6@sha256:5d095f98873f991aa337d999ebec633a5b9850da1c5523962e329a34abc11c04
+    platform: linux/amd64
+    command: ["tail","-f","/dev/null"]
     volumes:
       - ./data:/data
+    network_mode: none
     profiles:
-      - intel
       - tools
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '1'
+          pids: 256
 
-  # JADX service
+  # JADX. The download is checked against a pinned SHA-256.
   jadx:
-    image: eclipse-temurin:21-jdk
-    command: apt-get update && apt-get install -y wget unzip && wget -q https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip -O /tmp/jadx.zip && unzip -q /tmp/jadx.zip -d /opt/jadx && ln -s /opt/jadx/bin/jadx /usr/local/bin/jadx && tail -f /dev/null
+    <<: *hardening
+    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:a6f73619f3c753f282c0c407c5b9b97ca0885745153883fe9aa3aa1c0ee5b22b
+    command: ["sh","-c","apt-get update && apt-get install -y --no-install-recommends wget unzip ca-certificates && wget -q --https-only https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip -O /tmp/jadx.zip && echo '12fd966431903b8e15c36e5007f19343475be7d8f2a55f082e7a929eeabc937e  /tmp/jadx.zip' | sha256sum -c - && unzip -q /tmp/jadx.zip -d /opt/jadx && ln -sf /opt/jadx/bin/jadx /usr/local/bin/jadx && rm /tmp/jadx.zip && exec tail -f /dev/null"]
+    cap_add: *apt-caps
     volumes:
       - ./data:/data
+    networks:
+      - edge
     profiles:
-      - intel
       - tools
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: '2'
+          pids: 512
 
-  # Apktool service
+  # Apktool
   apktool:
-    image: eclipse-temurin:21-jdk
-    command: apt-get update && apt-get install -y apktool && tail -f /dev/null
+    <<: *hardening
+    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:a6f73619f3c753f282c0c407c5b9b97ca0885745153883fe9aa3aa1c0ee5b22b
+    command: ["sh","-c","apt-get update && apt-get install -y --no-install-recommends apktool && exec tail -f /dev/null"]
+    cap_add: *apt-caps
     volumes:
       - ./data:/data
+    networks:
+      - edge
     profiles:
-      - intel
       - tools
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '1'
+          pids: 512
 
-  # Ghidra service
+  # Ghidra (on demand). With no input in ./data/input it prints usage and exits 0.
+  # To analyze, run docker compose --profile re run --rm ghidra /tmp project -import /data/input \
+  #             -scriptPath /app/ghidra_scripts -postScript ExtractInfo.java
+  # It analyses local files only, so it has no network. It needs a writable /tmp and home.
+  # The container runs as uid 10001. It reads ./data/input and writes results into ./data, so on
+  # Linux hosts ./data must be writable for uid 10001 (sudo chown -R 10001:10001 ./data).
   ghidra:
+    <<: *hardening
     build:
       context: .
       dockerfile: Dockerfile.ghidra
+    restart: "no"
     volumes:
       - ./data:/data
-      - ./app/ghidra_scripts:/app/ghidra_scripts
+      - ./app/ghidra_scripts:/app/ghidra_scripts:ro
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /home/ghidra:uid=10001,gid=10001,mode=0700
     profiles:
       - re
+    deploy:
+      resources:
+        limits:
+          memory: 6G
+          cpus: '2'
+          pids: 512
+
+networks:
+  # No route to the internet. Databases and the broker live here.
+  data:
+    internal: true
+  # Outbound access for services that call external APIs, plus the published ports.
+  edge:
 
 volumes:
   redis_data:
   mongo_data:
   mobsf_data:
   postgres_data:
+  misp_data:
+  misp_certs:
+  worker_home:
