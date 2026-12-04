@@ -8,9 +8,9 @@
     "verify:poster": "node tools/capture.cjs /tmp/crimson-capture.png && python3 tools/fingerprint.py verify poster/crimson-circuit-veil.fingerprint.json /tmp/crimson-capture.png"
   },
   "dependencies": {
-    "three": "^0.170.0"
+    "three": "^0.187.0"
   },
   "devDependencies": {
-    "esbuild": "^0.24.0"
+    "esbuild": "^0.28.2"
   }
 }
