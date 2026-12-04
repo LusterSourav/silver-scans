@@ -140,7 +140,15 @@ class AutoUpdater:
             logger.warning("Initial update check failed: %s", redact_exception(e))
     
     async def _update_cve_loop(self):
-        """Update CVE database periodically"""
+        """Update CVE database periodically.
+
+        NVD retired the JSON 1.1 data feeds this loop downloaded, and the old address now
+        returns 403. CVEs arrive through the nvd_recent batch feed and the nvd_recent_live feed,
+        which use the NVD API 2.0, so this loop stays off unless LIVING_INTEL_LEGACY_CVE_FEED is on.
+        """
+        if not env_flag("LIVING_INTEL_LEGACY_CVE_FEED"):
+            logger.info("Legacy NVD 1.1 CVE download is off, CVEs come from the NVD API 2.0 feeds")
+            return
         while self.running:
             try:
                 await self._update_cve_database()
@@ -234,7 +242,9 @@ class AutoUpdater:
         return None
     
     async def _check_cve_update(self) -> Optional[Any]:
-        """Check for CVE database updates"""
+        """Check for CVE database updates. Off by default, see _update_cve_loop."""
+        if not env_flag("LIVING_INTEL_LEGACY_CVE_FEED"):
+            return None
         try:
             async with make_session(total=20) as session:
                 status, body = await request_limited(
