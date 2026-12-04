@@ -27,3 +27,6 @@ living_intel/data
 .github
 *.log
 .DS_Store
+
+# Design reference, never part of an image
+minimal
