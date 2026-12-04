@@ -1,14 +1,14 @@
 """
-Radare2 Integration - Reverse engineering framework
+Radare2 integration, a reverse engineering framework
 Open source alternative to IDA Pro, Ghidra (complementary)
 """
 import asyncio
 import logging
 import json
-import os
-from typing import Dict, List, Optional, Any
+from typing import Dict, List
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ class Radare2Integration(OpenSourceToolBase):
                     "arch": info.get('bin', {}).get('arch'),
                     "bits": info.get('bin', {}).get('bits'),
                     "os": info.get('bin', {}).get('os'),
-                    "type": info.get('bin', {}).get('type'),
+                    "binary_type": info.get('bin', {}).get('type'),
                     "machine": info.get('bin', {}).get('machine'),
                     "class": info.get('bin', {}).get('class'),
                     "endian": info.get('bin', {}).get('endian'),
@@ -171,7 +171,7 @@ class Radare2Integration(OpenSourceToolBase):
         try:
             cmd = ['r2', '-q', '-c', command, target]
             
-            proc = await asyncio.create_subprocess_exec(
+            proc = await safe_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
@@ -205,7 +205,7 @@ class Radare2Integration(OpenSourceToolBase):
             return {'success': False, 'error': str(e)}
     
     async def _security_checks(self, target: str) -> List[Dict]:
-        """Run security-specific checks"""
+        """Run security specific checks"""
         findings = []
         
         # Check for stack canaries
@@ -223,12 +223,6 @@ class Radare2Integration(OpenSourceToolBase):
                     "found": True,
                     "details": output[:1000]
                 })
-        
-        # Search for suspicious strings
-        suspicious_strings = [
-            'password', 'secret', 'key', 'token', 'api_key',
-            'private_key', 'secret_key', 'access_token'
-        ]
         
         string_result = await self._run_r2_command(target, 'izj')
         if string_result.get('success'):
