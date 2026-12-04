@@ -12,10 +12,9 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from living_intel import (
-    LivingIntelPlatform, ThreatIntelItem, FeedSource, ThreatIntelPlugin,
-    FeedManager, PluginManager, PluginInfo,
+    LivingIntelPlatform, ThreatIntelItem, FeedSource, FeedManager, PluginManager, PluginInfo,
     LiveFeedManager, LiveFeedSource, FeedProtocol,
-    GeoIPEnrichmentPlugin, VirusTotalEnrichmentPlugin, ThreatFoxEnrichmentPlugin,
+    VirusTotalEnrichmentPlugin, ThreatFoxEnrichmentPlugin,
     ENRICHMENT_PLUGINS
 )
 
@@ -130,6 +129,17 @@ class TestLiveFeedManager:
         assert "urlhaus_recent" in live_feed_manager.feed_sources
         assert "cisa_kev_live" in live_feed_manager.feed_sources
 
+    def test_repeated_feed_errors_are_throttled(self, live_feed_manager, caplog):
+        import logging
+        feed = live_feed_manager.feed_sources["test"]
+        with caplog.at_level(logging.WARNING, logger="living_intel.live_feeds"):
+            for _ in range(5):
+                live_feed_manager._log_feed_error("Feed test", feed, Exception("HTTP 403"))
+                feed.error_count += 1
+            assert len(caplog.records) == 1
+            live_feed_manager._log_feed_error("Feed test", feed, Exception("HTTP 500"))
+            assert len(caplog.records) == 2
+
     def test_feed_protocols(self, live_feed_manager):
         feed = live_feed_manager.feed_sources["alienvault_otx_pulses"]
         assert feed.protocol == FeedProtocol.HTTP_POLL
@@ -216,7 +226,7 @@ class TestEnrichmentPlugins:
         assert "passivetotal" in ENRICHMENT_PLUGINS
         assert "alienvault_otx" in ENRICHMENT_PLUGINS
         assert "circl" in ENRICHMENT_PLUGINS
-        assert "cisco_talos" in ENRICHMENT_PLUGINS
+        assert "cisco_talos" not in ENRICHMENT_PLUGINS  # Talos has no public API
 
 
 class TestPluginManager:
@@ -319,5 +329,424 @@ class TestAutoUpdater:
         assert isinstance(updates, dict)
 
 
+class TestStartupResilience:
+    @pytest.mark.asyncio
+    async def test_failed_initialize_still_serves_health(self, platform_config):
+        from aiohttp.test_utils import TestClient, TestServer
+        from living_intel.api import create_app
+        from living_intel.main import start_platform
+
+        platform = LivingIntelPlatform(platform_config)
+        platform.initialize = AsyncMock(side_effect=RuntimeError("database unreachable"))
+        app = create_app(platform)
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.get("/api/v1/health")
+            assert resp.status == 200
+            assert (await resp.json())["status"] == "starting"
+
+            await start_platform(platform)
+
+            resp = await client.get("/api/v1/health")
+            body = await resp.json()
+            assert resp.status == 503
+            assert body["status"] == "failed"
+            assert "database unreachable" in body["error"]
+            assert body["plugins"] == 0
+
+    @pytest.mark.asyncio
+    async def test_successful_start_reports_healthy(self, platform_config):
+        from aiohttp.test_utils import TestClient, TestServer
+        from living_intel.api import create_app
+        from living_intel.main import start_platform
+
+        platform = LivingIntelPlatform(platform_config)
+        platform.initialize = AsyncMock()
+        platform.start = AsyncMock(side_effect=lambda: setattr(platform, "running", True))
+        async with TestClient(TestServer(create_app(platform))) as client:
+            await start_platform(platform)
+            resp = await client.get("/api/v1/health")
+            assert resp.status == 200
+            assert (await resp.json())["status"] == "healthy"
+
+    @pytest.mark.asyncio
+    async def test_stop_after_partial_init_does_not_raise(self, platform_config):
+        platform = LivingIntelPlatform(platform_config)
+        await platform.stop()
+
+    @pytest.mark.asyncio
+    async def test_plugins_endpoint_serialises_datetimes(self, platform_config):
+        from aiohttp.test_utils import TestClient, TestServer
+        from living_intel.api import create_app
+
+        platform = LivingIntelPlatform(platform_config)
+        info = PluginInfo(name="demo", version="1", description="d", author="a",
+                          entry_point="x", loaded_at=datetime(2024, 1, 2, 3, 4, 5))
+        platform.plugin_manager = MagicMock()
+        platform.plugin_manager.list_plugins.return_value = [info]
+        platform.plugin_manager.get_plugin_info.return_value = info
+        async with TestClient(TestServer(create_app(platform))) as client:
+            resp = await client.get("/api/v1/plugins")
+            assert resp.status == 200
+            assert (await resp.json())["plugins"][0]["loaded_at"] == "2024-01-02T03:04:05"
+            resp = await client.get("/api/v1/plugins/demo")
+            assert resp.status == 200
+            assert (await resp.json())["loaded_at"] == "2024-01-02T03:04:05"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+class TestPlaceholderConfig:
+    @pytest.mark.parametrize("value", [None, "", "  ", "your_token", "your-key", "https://your-opencti-instance.com",
+                                       "your_passivetotal_api_key", "${OPENCTI_TOKEN}"])
+    def test_placeholders_detected(self, value):
+        from living_intel.platform import is_placeholder, configured_value
+        assert is_placeholder(value) is True
+        assert configured_value(value) is None
+
+    @pytest.mark.parametrize("value", ["abc123", "https://opencti.example.org", "0123456789abcdef"])
+    def test_real_values_kept(self, value):
+        from living_intel.platform import is_placeholder, configured_value
+        assert is_placeholder(value) is False
+        assert configured_value(value) == value
+
+    def test_unconfigured_live_feeds_are_disabled(self, platform, monkeypatch):
+        monkeypatch.setenv("OPENCTI_URL", "https://your-opencti-instance.com")
+        monkeypatch.setenv("OPENCTI_TOKEN", "your_opencti_token")
+        monkeypatch.setenv("TAXII_URL", "https://taxii.example.org")
+        monkeypatch.setenv("TAXII_USER", "user1")
+        monkeypatch.setenv("TAXII_PASS", "pass1")
+        monkeypatch.delenv("MISP_URL", raising=False)
+        monkeypatch.setenv("MISP_KEY", "realkey")
+        feeds = LiveFeedManager(platform).feed_sources
+        assert feeds["opencti_live"].enabled is False
+        assert "OPENCTI_URL" in feeds["opencti_live"].disabled_reason
+        assert feeds["misp_live"].enabled is False
+        assert "MISP_URL" in feeds["misp_live"].disabled_reason
+        assert feeds["taxii_live"].enabled is True
+        assert feeds["taxii_live"].disabled_reason is None
+
+    def test_status_reports_disabled_reason(self, platform, monkeypatch):
+        monkeypatch.setenv("OPENCTI_URL", "your_url")
+        status = LiveFeedManager(platform).get_feed_status()
+        assert status["opencti_live"]["enabled"] is False
+        assert status["opencti_live"]["disabled_reason"]
+
+
+class FakeResponse:
+    def __init__(self, status=200, payload=b"{}"):
+        self.status = status
+        self._payload = payload
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def read(self):
+        return self._payload
+
+    async def text(self):
+        return self._payload.decode()
+
+    async def json(self, content_type=None):
+        import json as _json
+        return _json.loads(self._payload)
+
+
+class FakeSession:
+    """Records requests and returns canned responses by URL, no network."""
+    def __init__(self, responses):
+        self.responses = responses
+        self.calls = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    def _resp(self, method, url, kwargs):
+        self.calls.append((method, url, kwargs))
+        return self.responses.get(url, FakeResponse(404, b"not found"))
+
+    def request(self, method, url, **kwargs):
+        return self._resp(method, url, kwargs)
+
+    def get(self, url, **kwargs):
+        return self._resp("GET", url, kwargs)
+
+
+MISP_SAMPLE = (
+    b'{"response":[{"Event":{"id":"7","info":"Test event","Attribute":['
+    b'{"uuid":"u1","type":"ip-dst","value":"8.8.4.4","category":"Network activity","timestamp":"1700000000"},'
+    b'{"uuid":"u2","type":"domain","value":"evil.example.com","category":"Network activity","timestamp":"1700000001"},'
+    b'{"uuid":"u3","type":"comment","value":"ignored"}]}}]}'
+)
+
+
+class TestMispLiveFeed:
+    @pytest.fixture
+    def manager(self, platform, monkeypatch):
+        monkeypatch.setenv("MISP_URL", "https://misp:443")
+        monkeypatch.setenv("MISP_KEY", "k" * 40)
+        return LiveFeedManager(platform)
+
+    def test_misp_feed_definition(self, manager):
+        feed = manager.feed_sources["misp_live"]
+        assert feed.method == "POST"
+        assert feed.headers["Accept"] == "application/json"
+        assert feed.headers["Content-Type"] == "application/json"
+        assert feed.body["returnFormat"] == "json"
+        assert manager.feed_sources["urlhaus_recent"].method == "GET"
+        assert manager.feed_sources["urlhaus_recent"].body is None
+
+    @pytest.mark.asyncio
+    async def test_poll_sends_post_with_json_body(self, manager):
+        feed = manager.feed_sources["misp_live"]
+        session = FakeSession({"https://misp:443/events/restSearch": FakeResponse(200, MISP_SAMPLE)})
+        manager.running = True
+        with patch("living_intel.live_feeds.aiohttp.ClientSession", return_value=session), \
+             patch("living_intel.live_feeds.asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)):
+            await manager._run_http_poll(feed)
+        method, url, kwargs = session.calls[0]
+        assert method == "POST"
+        assert url == "https://misp:443/events/restSearch"
+        assert kwargs["json"] == feed.body
+        assert kwargs["headers"]["Accept"] == "application/json"
+        assert kwargs["headers"]["Authorization"] == "k" * 40
+        assert manager.event_queue.qsize() == 2
+
+    @pytest.mark.asyncio
+    async def test_non_200_error_includes_body_snippet(self, manager, caplog):
+        feed = manager.feed_sources["misp_live"]
+        session = FakeSession({"https://misp:443/events/restSearch": FakeResponse(403, b'{"message":"Not allowed"}')})
+        manager.running = True
+        with patch("living_intel.live_feeds.aiohttp.ClientSession", return_value=session), \
+             patch("living_intel.live_feeds.asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)):
+            with pytest.raises(asyncio.CancelledError):
+                await manager._run_http_poll(feed)
+        assert feed.error_count == 1
+        assert "HTTP 403" in caplog.text and "Not allowed" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_parser_sample_response(self, manager):
+        feed = manager.feed_sources["misp_live"]
+        events = await manager._parse_feed_content(MISP_SAMPLE, feed)
+        assert len(events) == 2
+        items = [manager._normalize_event(e) for e in events]
+        assert {(i.type, i.value) for i in items} == {("ipv4", "8.8.4.4"), ("domain", "evil.example.com")}
+
+    @pytest.mark.asyncio
+    async def test_parser_empty_response_is_success(self, manager):
+        feed = manager.feed_sources["misp_live"]
+        assert await manager._parse_feed_content(b'{"response": []}', feed) == []
+        assert await manager._parse_feed_content(b'[]', feed) == []
+
+    @pytest.mark.asyncio
+    async def test_parser_html_raises(self, manager):
+        feed = manager.feed_sources["misp_live"]
+        with pytest.raises(ValueError):
+            await manager._parse_feed_content(b"<html>login</html>", feed)
+
+
+class TestTaxii21:
+    @pytest.fixture
+    def manager(self, platform, monkeypatch):
+        monkeypatch.setenv("TAXII_URL", "https://pulsedive.com/taxii2/")
+        monkeypatch.setenv("TAXII_USER", "taxii2")
+        monkeypatch.setenv("TAXII_PASS", "apikey123")
+        monkeypatch.delenv("TAXII_COLLECTIONS", raising=False)
+        return LiveFeedManager(platform)
+
+    def test_headers(self, manager):
+        import base64
+        h = manager._taxii_headers({"username": "taxii2", "password": "apikey123"})
+        assert h["Accept"] == "application/taxii+json;version=2.1"
+        assert h["Authorization"] == "Basic " + base64.b64encode(b"taxii2:apikey123").decode()
+
+    @pytest.mark.asyncio
+    async def test_discovery_collections_objects(self, manager):
+        import json
+        disc = "https://pulsedive.com/taxii2/"
+        root = "https://pulsedive.com/taxii2/api"
+        obj = {"type": "indicator", "id": "indicator--1", "created": "2024-01-01T00:00:00.000Z",
+               "pattern": "[ipv4-addr:value = '1.2.3.4']"}
+        session = FakeSession({
+            disc: FakeResponse(200, json.dumps({"api_roots": [root + "/"], "default": root + "/"}).encode()),
+            root + "/collections/": FakeResponse(200, json.dumps({"collections": [
+                {"id": "c1", "can_read": True}, {"id": "c2", "can_read": False}]}).encode()),
+            root + "/collections/c1/objects/": FakeResponse(200, json.dumps({"objects": [obj]}).encode()),
+        })
+        feed = manager.feed_sources["taxii_live"]
+        manager.running = True
+        with patch("living_intel.live_feeds.aiohttp.ClientSession", return_value=session), \
+             patch("living_intel.live_feeds.asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)):
+            await manager._run_taxii(feed)
+        urls = [c[1] for c in session.calls]
+        assert urls == [disc, root + "/collections/", root + "/collections/c1/objects/"]
+        assert all(c[2]["headers"]["Accept"] == "application/taxii+json;version=2.1" for c in session.calls)
+        assert all(c[2]["headers"]["Authorization"].startswith("Basic ") for c in session.calls)
+        assert manager.event_queue.qsize() == 1
+        assert feed.error_count == 0
+        assert feed.last_event_id == "2024-01-01T00:00:00.000Z"
+
+    @pytest.mark.asyncio
+    async def test_discovery_error_counts(self, manager):
+        session = FakeSession({"https://pulsedive.com/taxii2/": FakeResponse(401, b"unauthorized")})
+        feed = manager.feed_sources["taxii_live"]
+        manager.running = True
+        with patch("living_intel.live_feeds.aiohttp.ClientSession", return_value=session), \
+             patch("living_intel.live_feeds.asyncio.sleep", AsyncMock(side_effect=asyncio.CancelledError)):
+            with pytest.raises(asyncio.CancelledError):
+                await manager._run_taxii(feed)
+        assert feed.error_count == 1
+        assert feed.connection_state == "error"
+
+
+class TestLiveFeedManagerStart:
+    @pytest.mark.asyncio
+    async def test_second_start_does_not_duplicate_feed_tasks(self):
+        manager = LiveFeedManager(MagicMock())
+        started = []
+
+        async def fake_start_feed(feed):
+            started.append(feed.name)
+
+        manager._start_feed = fake_start_feed
+        with patch.object(manager, "_process_event_queue", AsyncMock()):
+            await manager.start()
+            first = list(started)
+            await manager.start()
+        assert started == first
+
+
+def test_plugins_module_imports_cleanly():
+    from living_intel import plugins
+    from living_intel.platform import ThreatIntelPlugin
+    assert plugins.ThreatIntelPlugin is ThreatIntelPlugin
+    assert plugins.json and plugins.subprocess
+
+
+class TestOpenCTIParser:
+    @pytest.fixture
+    def manager(self, platform):
+        return LiveFeedManager(platform)
+
+    @pytest.fixture
+    def feed(self):
+        return LiveFeedSource(name="opencti_live", url="https://x/graphql",
+                              protocol=FeedProtocol.HTTP_POLL, parser="opencti")
+
+    def test_valid_response(self, manager, feed):
+        import json
+        node = {
+            "id": "ind-1", "pattern_type": "stix", "pattern": "[ipv4-addr:value = '1.2.3.4']",
+            "created": "2024-01-01T00:00:00.000Z", "confidence": 80, "x_opencti_score": 70,
+            "objectLabel": [{"id": "l1", "value": "malware", "color": "#fff"}],
+            "externalReferences": {"edges": [{"node": {"source_name": "s", "external_id": "e", "url": "u"}}]},
+            "killChainPhases": [{"kill_chain_name": "mitre", "phase_name": "c2"}],
+        }
+        body = {"data": {"indicators": {"edges": [{"node": node}],
+                                        "pageInfo": {"hasNextPage": False, "endCursor": None}}}}
+        events = manager._parse_opencti(json.dumps(body).encode(), feed)
+        assert len(events) == 1
+        d = events[0].data
+        assert d["ipv4"] == "1.2.3.4"
+        assert d["labels"] == ["malware"]
+        assert d["external_references"][0]["source_name"] == "s"
+        assert d["kill_chain_phases"] == [{"kill_chain": "mitre", "phase": "c2"}]
+
+    def test_graphql_errors_raise(self, manager, feed):
+        import json
+        body = {"errors": [{"message": "Cannot query field \"labels\" on type \"Indicator\""}], "data": None}
+        with pytest.raises(ValueError, match="Cannot query field"):
+            manager._parse_opencti(json.dumps(body).encode(), feed)
+
+    def test_null_data_raises(self, manager, feed):
+        with pytest.raises(ValueError, match="null data"):
+            manager._parse_opencti(b'{"data": null}', feed)
+
+    @pytest.mark.parametrize("pattern,expected", [
+        ("[ipv4-addr:value = '1.2.3.4']", ("ipv4", "1.2.3.4")),
+        ("[ipv6-addr:value = '::1']", ("ipv6", "::1")),
+        ("[domain-name:value = 'evil.com']", ("domain", "evil.com")),
+        ("[url:value = 'http://evil.com/a']", ("url", "http://evil.com/a")),
+        ("[file:hashes.'SHA-256' = '" + "a" * 64 + "']", ("sha256", "a" * 64)),
+        ("[file:hashes.MD5 = '" + "b" * 32 + "']", ("md5", "b" * 32)),
+        ("[file:hashes.'SHA-1' = '" + "c" * 40 + "']", ("sha1", "c" * 40)),
+        ("[email-addr:value = 'a@b.com']", ("email", "a@b.com")),
+        ("garbage", (None, None)),
+    ])
+    def test_stix_patterns(self, manager, pattern, expected):
+        assert manager._parse_stix_pattern(pattern, "stix") == expected
+
+
+def test_plugin_manager_loads_every_registered_plugin():
+    """The loader reads ENRICHMENT_PLUGINS, so no registered plugin is left out."""
+    import asyncio
+    from unittest.mock import MagicMock
+    from living_intel.plugins import PluginManager
+
+    manager = PluginManager(MagicMock())
+    loaded = []
+
+    async def register(plugin):
+        loaded.append(type(plugin))
+
+    manager._register_plugin = register
+    asyncio.run(manager._load_builtin_plugins())
+    assert set(loaded) == set(ENRICHMENT_PLUGINS.values())
+
+
+def test_circl_hash_and_cve_lookups():
+    import asyncio
+    from unittest.mock import MagicMock
+    from living_intel.enrichment import CIRCLEnrichmentPlugin
+    from living_intel.platform import ThreatIntelItem
+
+    calls = []
+
+    class Resp:
+        def __init__(self, status, body):
+            self.status, self._body = status, body
+        async def json(self):
+            return self._body
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *a):
+            return False
+
+    class Session:
+        def get(self, url):
+            calls.append(url)
+            if "hashlookup" in url:
+                return Resp(200, {"FileName": "libc.so", "source": "NSRL"})
+            return Resp(200, {"cveMetadata": {"state": "PUBLISHED"},
+                              "containers": {"cna": {"title": "Log4Shell", "descriptions": [{"value": "RCE"}]}}})
+
+    plugin = CIRCLEnrichmentPlugin(MagicMock())
+    plugin.session = Session()
+    h = ThreatIntelItem.__new__(ThreatIntelItem)
+    h.type, h.value, h.context = "sha256", "A" * 64, {}
+    asyncio.run(plugin.enrich(h))
+    assert calls[-1] == "https://hashlookup.circl.lu/lookup/sha256/" + "a" * 64
+    assert h.context["circl_hashlookup"]["known_file"] is True
+    c = ThreatIntelItem.__new__(ThreatIntelItem)
+    c.type, c.value, c.context = "cve", "cve-2021-44228", {}
+    asyncio.run(plugin.enrich(c))
+    assert calls[-1] == "https://cve.circl.lu/api/cve/CVE-2021-44228"
+    assert c.context["circl_cve"]["title"] == "Log4Shell"
+
+
+def test_github_feeds_send_token_only_when_set(monkeypatch):
+    from living_intel.live_feeds import LiveFeedManager
+
+    live = LiveFeedManager.__new__(LiveFeedManager)
+    live._register_live_feeds()
+    feed = live.feed_sources["github_advisories_live"]
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    assert "token" not in feed.get_resolved_auth()
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_example")
+    assert feed.get_resolved_auth()["token"] == "ghp_example"
