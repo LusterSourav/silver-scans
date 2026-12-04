@@ -1,16 +1,16 @@
 """
-ProGuard/R8 Integration - Code obfuscation and optimization
+ProGuard/R8 integration for code obfuscation and optimization
 Open source alternative to DexGuard, Appdome
 """
 import asyncio
 import logging
-import json
-import tempfile
 import os
-from typing import Dict, List, Optional, Any
+import tempfile
+from typing import Dict, List
 from pathlib import Path
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -220,43 +220,43 @@ android {
         
         try:
             with tempfile.TemporaryDirectory() as work_dir:
-                input_apk = Path(target)
                 output_apk = Path(work_dir) / "output.apk"
                 mapping_file = Path(work_dir) / "mapping.txt"
                 
                 # Select configuration
                 config_name = options.get('config', 'android_standard.pro')
-                config_path = self.templates_dir / config_name
+                config_path = self.templates_dir / os.path.basename(str(config_name))  # no path traversal
                 
                 if not config_path.exists():
                     config_path = self.templates_dir / 'android_standard.pro'
                 
                 # Build ProGuard command
+                # Argument list, no shell. The target path is data, so quotes or $() in it do nothing
                 cmd = [
                     'proguard',
-                    f'@"{config_path}"',
-                    f'-injars "{target}"',
-                    f'-outjars "{output_apk}"',
-                    f'-printmapping "{mapping_file}"',
-                    f'-printusage "{work_dir}/unused.txt"',
-                    f'-printseeds "{work_dir}/seeds.txt"'
+                    f'@{config_path}',
+                    '-injars', str(target),
+                    '-outjars', str(output_apk),
+                    '-printmapping', str(mapping_file),
+                    '-printusage', f'{work_dir}/unused.txt',
+                    '-printseeds', f'{work_dir}/seeds.txt'
                 ]
-                
+
                 # Add custom options
                 if options.get('verbose'):
                     cmd.append('-v')
-                
-                proc = await asyncio.create_subprocess_shell(
-                    ' '.join(cmd),
+
+                proc = await safe_exec(
+                    *cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE
                 )
-                
+
                 stdout, stderr = await asyncio.wait_for(
                     proc.communicate(),
                     timeout=self.config.timeout
                 )
-                
+
                 if proc.returncode != 0:
                     return ToolResult(
                         tool_name=self.config.name,
@@ -307,9 +307,9 @@ android {
             
             findings.append({
                 "type": "mapping",
-                "classes_mapped": len([l for l in lines if '->' in l and not l.startswith('#')]),
-                "methods_mapped": len([l for l in lines if '(' in l and ')' in l]),
-                "fields_mapped": len([l for l in lines if '->' in l and '(' not in l])
+                "classes_mapped": len([line for line in lines if '->' in line and not line.startswith('#')]),
+                "methods_mapped": len([line for line in lines if '(' in line and ')' in line]),
+                "fields_mapped": len([line for line in lines if '->' in line and '(' not in line])
             })
         
         # Read unused
@@ -340,14 +340,14 @@ android {
         try:
             cmd = ['retrace', mapping_file]
             
-            proc = await asyncio.create_subprocess_exec(
+            proc = await safe_exec(
                 *cmd,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
             )
             
-            stdout, stderr = await proc.communicate(stack_trace.encode())
+            stdout, stderr = await asyncio.wait_for(proc.communicate(stack_trace.encode()), timeout=60)
             
             if proc.returncode == 0:
                 return stdout.decode()
