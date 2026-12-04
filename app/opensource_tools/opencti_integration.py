@@ -1,12 +1,11 @@
 """
-OpenCTI Integration - Open Cyber Threat Intelligence platform
+OpenCTI integration, the Open Cyber Threat Intelligence platform
 Open source alternative to Recorded Future, CrowdStrike Intel
 """
 import asyncio
 import logging
-import json
 import aiohttp
-from typing import Dict, List, Optional, Any
+from typing import Dict
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
 
@@ -114,6 +113,7 @@ class OpenCTIIntegration(OpenSourceToolBase):
                     }
                 }
             }
+            """
             
             variables = {"value": target}
             
@@ -137,7 +137,7 @@ class OpenCTIIntegration(OpenSourceToolBase):
                             "valid_until": node.get('valid_until'),
                             "description": node.get('description'),
                             "confidence": node.get('confidence'),
-                            "labels": [l['node']['value'] for l in node.get('labels', {}).get('edges', [])],
+                            "labels": [label_edge['node']['value'] for label_edge in node.get('labels', {}).get('edges', [])],
                             "external_references": [
                                 {
                                     "source": r['node']['source_name'],
@@ -192,6 +192,7 @@ class OpenCTIIntegration(OpenSourceToolBase):
                         }
                     }
                 }
+            }
             """
             
             async with session.post(
@@ -210,7 +211,7 @@ class OpenCTIIntegration(OpenSourceToolBase):
                             "name": node.get('name'),
                             "description": node.get('description'),
                             "is_family": node.get('is_family'),
-                            "labels": [l['node']['value'] for l in node.get('labels', {}).get('edges', [])],
+                            "labels": [label_edge['node']['value'] for label_edge in node.get('labels', {}).get('edges', [])],
                             "external_references": [
                                 {
                                     "source": r['node']['source_name'],
@@ -269,7 +270,7 @@ class OpenCTIIntegration(OpenSourceToolBase):
                             "name": node.get('name'),
                             "description": node.get('description'),
                             "aliases": node.get('aliases', []),
-                            "labels": [l['node']['value'] for l in node.get('labels', {}).get('edges', [])],
+                            "labels": [label_edge['node']['value'] for label_edge in node.get('labels', {}).get('edges', [])],
                             "external_references": [
                                 {
                                     "source": r['node']['source_name'],
