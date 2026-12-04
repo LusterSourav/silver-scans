@@ -1,13 +1,14 @@
 """
-Grype Integration - Vulnerability scanner for containers and filesystems
+Grype integration, a vulnerability scanner for containers and filesystems
 Open source alternative to Snyk, Black Duck, Veracode SCA
 """
 import asyncio
 import logging
 import json
-from typing import Dict, List, Optional, Any
+from typing import Dict, List
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ class GrypeIntegration(OpenSourceToolBase):
                 cmd.insert(1, 'db')
                 cmd.insert(2, 'update')
             
-            proc = await asyncio.create_subprocess_exec(
+            proc = await safe_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
@@ -90,7 +91,7 @@ class GrypeIntegration(OpenSourceToolBase):
                             "description": vuln.get('description'),
                             "package": artifact.get('name'),
                             "version": artifact.get('version'),
-                            "type": artifact.get('type'),
+                            "package_type": artifact.get('type'),
                             "locations": match.get('artifact', {}).get('locations', []),
                             "related_vulnerabilities": vuln.get('relatedVulnerabilities', []),
                             "fix": vuln.get('fix', {}).get('versions', [])
@@ -142,7 +143,7 @@ class GrypeIntegration(OpenSourceToolBase):
                         "type": "vulnerability",
                         "package": parts[0],
                         "version": parts[1],
-                        "type": parts[2],
+                        "package_type": parts[2],
                         "vulnerability": parts[3],
                         "severity": parts[4]
                     })
