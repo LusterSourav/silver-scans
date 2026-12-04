@@ -5,10 +5,10 @@ Open source alternative to NowSecure, Appdome, Zimperium
 import asyncio
 import logging
 import aiohttp
-import json
-from typing import Dict, List, Optional, Any
+from typing import Dict, List
 from pathlib import Path
 
+from app.privacy_policy import sample_upload_allowed
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,13 @@ class MobSFIntegration(OpenSourceToolBase):
         """Analyze APK/IPA with MobSF"""
         start_time = asyncio.get_event_loop().time()
         options = options or {}
+
+        if not sample_upload_allowed(self.api_url):
+            return ToolResult(
+                tool_name=self.config.name,
+                success=False,
+                error="Remote upload blocked, set SHARE_SAMPLES_EXTERNALLY=true to allow it"
+            )
         
         try:
             session = await self._get_session()
@@ -201,7 +208,7 @@ class MobSFIntegration(OpenSourceToolBase):
         for secret in report.get("secrets", []):
             findings.append({
                 "type": "secret",
-                "type": secret.get("type"),
+                "secret_type": secret.get("type"),
                 "value": secret.get("value"),
                 "file": secret.get("file"),
                 "line": secret.get("line")
