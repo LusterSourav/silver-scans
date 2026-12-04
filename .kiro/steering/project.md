@@ -15,7 +15,7 @@ evidence.
 | API | `app/` | FastAPI, API key auth, rate limits and security headers in `app/protection.py` |
 | Worker | `app/` | Celery tasks that run MobSF, MVT, YARA, Ghidra, jadx and VirusTotal |
 | Threat feeds | `living_intel/` | Pulls MISP, OpenCTI, TAXII and public feeds into one indicator store |
-| Storage | `docker-compose.yml` | Postgres for scans, Mongo for indicators, Redis for the queue |
+| Storage | `docker-compose.yml` | Mongo for scan results, Postgres for Living Intel indicators, Redis for the queue. MISP bundles its own MariaDB |
 | Rules | `rules/` | YARA rules used by the worker |
 | UI | `ui/` | Three.js scene plus the dashboard, built with esbuild |
 | Demo | `Dockerfile.demo`, `render.yaml` | Free Render service with fake data, uploads are disabled |
