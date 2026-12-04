@@ -22,9 +22,17 @@ updates:
         applies-to: version-updates
         patterns: ["*"]
         update-types: ["minor", "patch"]
+      # Major versions arrive together in one pull request, to review as a set
+      python-major:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["major"]
     ignore:
       - dependency-name: "uvicorn"
         versions: [">=0.31.0"]
+      # mvt pins these two exactly, so they move only when mvt moves
+      - dependency-name: "pydantic"
+      - dependency-name: "pydantic-settings"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -37,6 +45,8 @@ updates:
       actions:
         patterns: ["*"]
 
+  # Base images. Only patches and new digests arrive on their own. A new Python, Java, or
+  # Ubuntu release changes the runtime under pinned packages, so it is an upgrade you plan.
   - package-ecosystem: "docker"
     directories: ["/", "/living_intel"]
     schedule:
@@ -47,6 +57,31 @@ updates:
     groups:
       docker:
         patterns: ["*"]
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "ubuntu"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  # Images pinned in docker-compose.yml, such as MongoDB, PostgreSQL, Redis, and MobSF.
+  # A major database version can change the data format, so those stay a planned upgrade.
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 3
+    labels: ["dependencies", "docker"]
+    groups:
+      compose:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "python"
+        update-types: ["version-update:semver-minor"]
 
   - package-ecosystem: "npm"
     directory: "/ui"
@@ -58,3 +93,10 @@ updates:
     groups:
       ui:
         patterns: ["*"]
+    # Three.js and esbuild are below 1.0, where a minor release can break the API.
+    # The 3D scene is tuned to its Three.js version, so only patches arrive on their own.
+    ignore:
+      - dependency-name: "three"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "esbuild"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
