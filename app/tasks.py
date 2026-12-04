@@ -279,6 +279,42 @@ def refresh_mvt_iocs_task():
         return {"returncode": result.returncode}
 
 
+STALE_SCAN_MESSAGE = ("The scan was interrupted before it finished, for example by a Docker restart. "
+                      "Upload the file again.")
+
+
+def mark_stale_scans(db=None, now=None) -> int:
+    """Mark scans that are still started long after the hard time limit as failed.
+
+    A scan cannot run longer than SCAN_HARD_TIME_LIMIT, so a started scan older than that plus
+    10 minutes belongs to a worker that stopped, for example when Docker restarted. Without this
+    it would show as started until the broker redelivers it. A redelivered task still runs and
+    then writes its real result, because only completed scans are protected from overwrites.
+    """
+    from datetime import timedelta
+    db = db if db is not None else get_mongo_db()
+    now = now or datetime.utcnow()
+    cutoff = now - timedelta(seconds=SCAN_HARD_TIME_LIMIT + 600)
+    result = db.scans.update_many(
+        {"status": "started", "updated_at": {"$lt": cutoff}},
+        {"$set": {"status": "failed", "error": STALE_SCAN_MESSAGE, "updated_at": now}},
+    )
+    count = getattr(result, "modified_count", 0) or 0
+    if count:
+        logger.warning("stale_scans_marked_failed", count=count)
+    return count
+
+
+@shared_task(name="app.tasks.recover_stale_scans", soft_time_limit=120, time_limit=180)
+def recover_stale_scans_task():
+    """Periodic job that clears scans left behind by a stopped worker."""
+    try:
+        return {"marked_failed": mark_stale_scans()}
+    except Exception as exc:
+        logger.warning("stale_scan_check_failed", error=type(exc).__name__)
+        return {"error": type(exc).__name__}
+
+
 @shared_task(name="app.tasks.purge_expired", soft_time_limit=1500, time_limit=1700)
 def purge_expired_task():
     """Periodic retention job, see docs/privacy.md."""
