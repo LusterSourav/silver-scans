@@ -16,13 +16,7 @@ services:
         - Dockerfile.demo
         - requirements-demo.txt
         - scripts/demo_dashboard.py
-        - app/__init__.py
-        - app/config.py
-        - app/auth.py
-        - app/dashboard.py
-        - app/log_filters.py
-        - app/protection.py
-        - app/test_dashboard.py
+        - app/**
         - ui/index.html
         - ui/styles.css
         - ui/main.js
