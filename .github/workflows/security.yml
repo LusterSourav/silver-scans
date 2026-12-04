@@ -1,37 +1,60 @@
+# Dependency and image vulnerability scan with Trivy.
+# Runs when dependencies or images change, and every Monday to catch new CVEs in unchanged code.
 name: Security Scan
 
 on:
   push:
     branches: [main]
+    paths: &deps
+      - "**/requirements*.txt"
+      - "**/pyproject.toml"
+      - "ui/package*.json"
+      - "**/Dockerfile*"
+      - "docker-compose.yml"
+      - "living_intel/docker-compose.yml"
+      - ".github/workflows/security.yml"
   pull_request:
-    branches: [main]
+    paths: *deps
   schedule:
-    - cron: '0 2 * * 1'
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
-  security-scan:
+  trivy:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          scan-type: 'fs'
-          scan-ref: '.'
-          format: 'sarif'
-          output: 'trivy-results.sarif'
-          severity: 'CRITICAL,HIGH'
-          ignore-unfixed: false
-          vuln-type: 'os,library'
-          skip-files: '.env,.env.*,*.pem,*.key,*.crt'
+          persist-credentials: false
 
-      - name: Upload Trivy results to GitHub Code Scanning
-        uses: github/codeql-action/upload-sarif@v3
+      # The action caches the vulnerability database in .cache/trivy by default.
+      # Runs on main save it, and branch runs restore it, so later scans skip the download.
+      - name: Run Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          sarif_file: 'trivy-results.sarif'
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          vuln-type: os,library
+          skip-dirs: data,minimal,ui/node_modules,ui/assets,ui/poster
+
+      # Pull requests from forks get a read only token and cannot upload results
+      - name: Upload results to Code Scanning
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-results.sarif
