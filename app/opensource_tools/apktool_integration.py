@@ -1,16 +1,15 @@
 """
-Apktool Integration - Android APK reverse engineering
+Apktool integration for Android APK reverse engineering
 Open source alternative to commercial APK analyzers
 """
 import asyncio
 import logging
-import json
-import os
 import tempfile
-from typing import Dict, List, Optional, Any
+from typing import Dict, List
 from pathlib import Path
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +50,7 @@ class ApktoolIntegration(OpenSourceToolBase):
                 if options.get('no_src', False):
                     cmd.append('-s')
                 
-                proc = await asyncio.create_subprocess_exec(
+                proc = await safe_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE
