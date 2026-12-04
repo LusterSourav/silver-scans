@@ -1,15 +1,15 @@
 """
-Cuckoo Sandbox Integration - Dynamic malware analysis
+Cuckoo Sandbox integration for dynamic malware analysis
 Open source alternative to Joe Sandbox, VMRay, Hybrid Analysis
 """
 import asyncio
 import logging
-import json
 import aiohttp
 import time
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional
 from pathlib import Path
 
+from app.privacy_policy import sample_upload_allowed
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,13 @@ class CuckooIntegration(OpenSourceToolBase):
         """Submit file to Cuckoo Sandbox for dynamic analysis"""
         start_time = asyncio.get_event_loop().time()
         options = options or {}
+
+        if not sample_upload_allowed(self.api_url):
+            return ToolResult(
+                tool_name=self.config.name,
+                success=False,
+                error="Remote upload blocked, set SHARE_SAMPLES_EXTERNALLY=true to allow it"
+            )
         
         try:
             session = await self._get_session()
@@ -60,7 +67,6 @@ class CuckooIntegration(OpenSourceToolBase):
             
             # Submit file
             with open(file_path, 'rb') as f:
-                files = {'file': (file_path.name, f)}
                 data = {
                     'package': options.get('package', 'com.android'),
                     'timeout': options.get('timeout', 120),
@@ -213,7 +219,7 @@ class CuckooIntegration(OpenSourceToolBase):
                 "sha256": dropped.get('sha256'),
                 "path": dropped.get('path'),
                 "size": dropped.get('size'),
-                "type": dropped.get('type')
+                "file_type": dropped.get('type')
             })
         
         return findings
