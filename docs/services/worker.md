@@ -39,9 +39,10 @@ The task is `scan_file_task` in `app/tasks.py`. See [Scan pipeline](../scan-pipe
 
 ## Scheduled task
 
-`app/celery_app.py` defines two beat schedule entries. The scheduler queues them and a worker runs them.
+`app/celery_app.py` defines three beat schedule entries. The scheduler queues them and a worker runs them.
 
 * `app.tasks.purge_expired` runs every 6 hours. It deletes expired uploads, decompiler output, scan records, and audit entries. To run it now, use `make purge`. See [Privacy](../privacy.md).
+* `app.tasks.recover_stale_scans` runs every 10 minutes. A scan that is still `started` 10 minutes past `SCAN_HARD_TIME_LIMIT` belongs to a worker that stopped, so it becomes `failed` with a message to upload the file again. If the broker later delivers the task again, the scan runs and writes its real result.
 * `app.tasks.refresh_mvt_iocs` runs every 24 hours. It runs `mvt-android download-iocs` to refresh the public MVT indicators that the `mvt` scan step uses.
 
 ## Java settings
