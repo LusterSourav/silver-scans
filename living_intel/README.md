@@ -256,6 +256,7 @@ Every route except `GET /api/v1/health` needs the `X-API-Key` header (`LIVING_IN
 | `MISP_CA_CERT` | empty | CA bundle for a self signed MISP, as a path inside the container such as `/certs/misp-ca.pem`. TLS verification stays on. |
 | `LIVING_INTEL_ALLOW_INSECURE_TLS` | `false` | Turns TLS verification off for MISP only. Logs a warning on every use. Prefer `MISP_CA_CERT`. |
 | `LIVING_INTEL_ALLOW_API_UPDATES` | `false` | Enables `POST /api/v1/updates/{component}` for the data components `cve_database`, `threat_intel_feeds`, and `geoip_database`. Code is never updated. |
+| `LIVING_INTEL_LEGACY_CVE_FEED` | `false` | Turns on the daily download of the retired NVD 1.1 CVE feed. NVD now answers that address with 403, and CVEs already arrive through the NVD API 2.0 feeds `nvd_recent` and `nvd_recent_live`. |
 | `LIVING_INTEL_ENABLE_EXTERNAL_PLUGINS` | `false` | Loads Python plugins from `LIVING_INTEL_PLUGIN_DIRS`. `LIVING_INTEL_PLUGIN_ALLOWLIST` limits the names. |
 | `LIVING_INTEL_ALLOW_API_ENV_AUTH` | `false` | Lets feeds created through the API use `${VAR}` placeholders in `auth`. Only allow listed variable names resolve. |
 | `LIVING_INTEL_MAX_BODY_BYTES` | 1048576 | Largest request body, 1 MiB. |
