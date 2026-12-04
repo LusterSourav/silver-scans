@@ -57,6 +57,11 @@ celery_app.conf.update(
             "task": "app.tasks.refresh_mvt_iocs",
             "schedule": 24 * 3600.0,
         },
+        # Scans left as started by a worker that stopped mid scan become failed with a clear message
+        "recover-stale-scans": {
+            "task": "app.tasks.recover_stale_scans",
+            "schedule": 600.0,
+        },
     },
 )
 
