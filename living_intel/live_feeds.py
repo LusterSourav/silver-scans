@@ -100,6 +100,25 @@ class LiveFeedEvent:
 from .feeds import OPTIONAL_TOKEN_FEEDS, _warned_token_rejected  # noqa: E402
 
 
+
+_AUTH_PATTERNS = ("must be logged in", "unauthorized", "unauthenticated", "invalid token", "bad credentials",
+                  "authentication failed", "access denied", "forbidden")
+
+
+def credentials_rejected(exc: BaseException) -> bool:
+    """True when the error means the service refused the key or token, not a network or server fault."""
+    text = str(exc).lower()
+    if text.startswith(("http 401", "http 403", "taxii http 401", "taxii http 403")):
+        return True
+    return any(p in text for p in _AUTH_PATTERNS)
+
+
+def auth_retry_seconds() -> int:
+    try:
+        return max(60, int(os.getenv("LIVE_FEED_AUTH_RETRY_SECONDS", "3600")))
+    except ValueError:
+        return 3600
+
 class LiveFeedManager:
     """
     Manages real time streaming threat intelligence feeds
@@ -118,6 +137,8 @@ class LiveFeedManager:
         self.event_handlers: List[Callable] = []
         # Bounded: when ingestion falls behind, new events are dropped and counted, not buffered forever
         self.event_queue: asyncio.Queue = asyncio.Queue(maxsize=MAX_QUEUE_SIZE)
+        # Feeds already warned about rejected credentials, so the warning appears once
+        self._auth_warned: set = set()
         self.metrics = {
             "events_received": 0,
             "events_processed": 0,
@@ -432,6 +453,11 @@ class LiveFeedManager:
                 if content_hash != last_hash:
                     # Parse first, remember the hash only after parsing worked, so a bad payload is retried
                     events = await self._parse_feed_content(content, feed)
+                    # GraphQL services report a refused login inside an HTTP 200 reply, so the
+                    # login only counts as accepted once the reply parses
+                    if feed.name in self._auth_warned:
+                        self._auth_warned.discard(feed.name)
+                        logger.info("Feed %s: credentials accepted again", feed.name)
                     last_hash = content_hash
                     feed.last_hash = content_hash
                     feed.last_update = datetime.now()
@@ -446,10 +472,23 @@ class LiveFeedManager:
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                self._log_feed_error(f"Feed {feed.name}", feed, e)
                 feed.error_count += 1
-                feed.connection_state = "error"
                 self.metrics["connection_errors"] += 1
+                if credentials_rejected(e):
+                    # Retrying a rejected login every few seconds only fills the log. Warn once,
+                    # then check again every AUTH_RETRY_SECONDS so a fixed key is picked up.
+                    feed.connection_state = "auth_rejected"
+                    if feed.name not in self._auth_warned:
+                        self._auth_warned.add(feed.name)
+                        logger.warning("Feed %s: the service rejected its credentials (%s). Fix the key or token in .env, "
+                                       "the feed checks again every %s seconds.",
+                                       feed.name, redact_exception(e), auth_retry_seconds())
+                    else:
+                        logger.debug("Feed %s: credentials still rejected", feed.name)
+                    await asyncio.sleep(auth_retry_seconds())
+                    continue
+                self._log_feed_error(f"Feed {feed.name}", feed, e)
+                feed.connection_state = "error"
                 
                 await asyncio.sleep(min(backoff, feed.max_reconnect_delay))
                 backoff = min(backoff * 2, feed.max_reconnect_delay)
