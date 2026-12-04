@@ -1,16 +1,19 @@
 """
-Ghidra Integration - Reverse engineering framework
+Ghidra integration, a reverse engineering framework
 Open source alternative to IDA Pro, Binary Ninja
 """
 import asyncio
 import logging
-import json
 import os
 import tempfile
-from typing import Dict, List, Optional, Any
+import uuid
+from typing import Dict, List
 from pathlib import Path
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+import zipfile
+
+from .safe_io import safe_exec, extract_dex_files, UnsafeArchive, MAX_DEX_FILES
 
 logger = logging.getLogger(__name__)
 
@@ -313,14 +316,14 @@ public class FindNetwork extends GhidraScript {
         
         try:
             with tempfile.TemporaryDirectory() as project_dir:
-                project_name = "silver_scan_" + str(int(time.time()))
+                project_name = "silver_scan_" + uuid.uuid4().hex
                 output_file = os.path.join(project_dir, "ghidra_output.txt")
                 
                 # Determine input file
                 input_file = target
                 if target.endswith('.apk'):
                     # Extract DEX files from APK
-                    dex_files = await self._extract_dex(target)
+                    dex_files = await self._extract_dex(target, project_dir)
                     if dex_files:
                         input_file = dex_files[0]
                     else:
@@ -350,8 +353,7 @@ public class FindNetwork extends GhidraScript {
                     findings=all_findings,
                     metadata={
                         "input_file": input_file,
-                        "scripts_run": scripts,
-                        "project_dir": project_dir
+                        "scripts_run": scripts
                     },
                     execution_time=asyncio.get_event_loop().time() - start_time
                 )
@@ -365,24 +367,26 @@ public class FindNetwork extends GhidraScript {
                 execution_time=asyncio.get_event_loop().time() - start_time
             )
     
-    async def _extract_dex(self, apk_path: str) -> List[str]:
-        """Extract DEX files from APK"""
-        dex_files = []
+    async def _extract_dex(self, apk_path: str, dest_dir: str) -> List[str]:
+        """Extract DEX files from an APK into dest_dir, which the caller deletes.
+
+        Uses the bounded extractor: entry count, total size and compression ratio limits, generated
+        file names (no zip slip) and streamed reads instead of reading whole entries into memory.
+        """
         try:
-            import zipfile
-            with zipfile.ZipFile(apk_path, 'r') as apk:
-                for name in apk.namelist():
-                    if name.endswith('.dex'):
-                        with tempfile.NamedTemporaryFile(suffix='.dex', delete=False) as f:
-                            f.write(apk.read(name))
-                            dex_files.append(f.name)
-        except Exception as e:
-            logger.error(f"DEX extraction failed: {e}")
-        return dex_files
+            loop = asyncio.get_running_loop()
+            return await loop.run_in_executor(
+                None, lambda: extract_dex_files(apk_path, dest_dir, max_files=MAX_DEX_FILES))
+        except (UnsafeArchive, zipfile.BadZipFile, OSError, RuntimeError) as e:
+            logger.error(f"DEX extraction failed: {type(e).__name__}")
+            return []
     
     async def _run_ghidra_script(self, project_dir: str, project_name: str, input_file: str, script_path: Path, output_file: str) -> List[Dict]:
         """Run a single Ghidra script"""
         try:
+            # A file from the previous script would be read as this script's output
+            if os.path.exists(output_file):
+                os.unlink(output_file)
             cmd = [
                 self.config.executable,
                 project_dir,
@@ -390,10 +394,11 @@ public class FindNetwork extends GhidraScript {
                 "-import", input_file,
                 "-scriptPath", str(self.scripts_dir),
                 "-postScript", script_path.name, output_file,
+                "-analysisTimeoutPerFile", str(max(30, int(self.config.timeout * 0.8))),
                 "-deleteProject"
             ]
             
-            proc = await asyncio.create_subprocess_exec(
+            proc = await safe_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
@@ -406,8 +411,8 @@ public class FindNetwork extends GhidraScript {
             
             findings = []
             if os.path.exists(output_file):
-                with open(output_file, 'r') as f:
-                    content = f.read()
+                with open(output_file, 'r', errors='replace') as f:
+                    content = f.read(1024 * 1024)
                 
                 # Parse output
                 for line in content.split('\n'):
