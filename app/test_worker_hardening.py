@@ -663,3 +663,27 @@ def test_ghidra_entrypoint_is_valid_shell():
     import subprocess
     path = os.path.join(ROOT, "app", "ghidra_entrypoint.sh")
     assert subprocess.run(["bash", "-n", path]).returncode == 0
+
+
+def test_stale_started_scans_are_marked_failed():
+    import pytest
+    pytest.importorskip("celery")
+    from datetime import datetime, timedelta
+    from unittest.mock import MagicMock
+    from app import tasks
+    db = MagicMock()
+    db.scans.update_many.return_value.modified_count = 2
+    now = datetime(2026, 12, 4, 13, 0, 0)
+    assert tasks.mark_stale_scans(db, now) == 2
+    query, update = db.scans.update_many.call_args[0]
+    assert query["status"] == "started"
+    assert query["updated_at"]["$lt"] == now - timedelta(seconds=tasks.SCAN_HARD_TIME_LIMIT + 600)
+    assert update["$set"]["status"] == "failed" and "Upload the file again" in update["$set"]["error"]
+
+
+def test_stale_scan_job_is_scheduled():
+    import pytest
+    pytest.importorskip("celery")
+    from app.celery_app import celery_app
+    entry = celery_app.conf.beat_schedule["recover-stale-scans"]
+    assert entry["task"] == "app.tasks.recover_stale_scans" and entry["schedule"] <= 900
