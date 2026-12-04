@@ -9,7 +9,7 @@ Each plugin sends the indicator value to the third party service it names.
 The registry `ENRICHMENT_PLUGINS` in `living_intel/enrichment.py` defines 11 plugins. The route `GET /api/v1/enrich/plugins` returns these names.
 
 * `geoip` handles IP addresses. It reads the `GeoLite2-City.mmdb` and `GeoLite2-ASN.mmdb` files from `/usr/share/GeoIP`. It needs no key, but it needs those database files. The `geoip-updater` service downloads them when you start the `intel` profile. It reads `MAXMIND_ACCOUNT_ID` and `MAXMIND_LICENSE_KEY` from `.env`. The `GeoIP.conf` file in the repository is a template that the service does not use. The compose file mounts `./living_intel/data/GeoIP` at `/usr/share/GeoIP` in `living-intel`. This is the same folder that `geoip-updater` writes to, so the service finds the databases without extra steps.
-* `virustotal` handles IP addresses, domains, URLs, and file hashes. It needs `VT_API_KEY`.
+* `virustotal` handles IP addresses, domains, URLs, and file hashes. It needs `VT_API_KEY`. It spends at most `VT_REQUESTS_PER_MINUTE` lookups a minute and `VT_REQUESTS_PER_DAY` a day, 4 and 500 by default to match the free API. Indicators past the budget skip VirusTotal, and a 429 reply pauses lookups.
 * `threatfox` handles IP addresses, domains, URLs, and file hashes. It needs no key.
 * `misp` handles IP addresses, domains, URLs, file hashes, email addresses, and CIDR ranges. It needs `MISP_URL` and `MISP_KEY`. It verifies TLS, so a self signed MISP needs `MISP_CA_CERT`. See [MISP connection](../troubleshooting/misp-connection.md).
 * `abuse_ch` handles IP addresses, domains, and URLs. It queries the abuse.ch services for Feodo Tracker, SSLBL, and URLhaus. It needs no key.
