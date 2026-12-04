@@ -1,13 +1,12 @@
 """
-CVE Search Integration - CVE database search
+CVE Search integration for CVE database search
 Open source alternative to NVD API, Vulners, VulnDB
 """
 import asyncio
 import logging
-import json
 import aiohttp
 import re
-from typing import Dict, List, Optional, Any
+from typing import Dict, List
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
 
@@ -104,7 +103,6 @@ class CVESearchIntegration(OpenSourceToolBase):
     
     def _detect_target_type(self, target: str) -> str:
         """Detect target type"""
-        import re
         
         # CVE format
         if re.match(r'^CVE-\d{4}-\d{4,}$', target, re.IGNORECASE):
@@ -148,7 +146,7 @@ class CVESearchIntegration(OpenSourceToolBase):
         # NVD
         try:
             async with session.get(
-                f"https://services.nvd.nist.gov/rest/json/cves/2.0",
+                "https://services.nvd.nist.gov/rest/json/cves/2.0",
                 params={"cveId": cve_id.upper()}
             ) as resp:
                 if resp.status == 200:
@@ -254,7 +252,7 @@ class CVESearchIntegration(OpenSourceToolBase):
                 "https://cve.circl.lu/api/browse/"
             ) as resp:
                 if resp.status == 200:
-                    data = await resp.json()
+                    await resp.json()
                     # Could search through vendors/products
                     pass
         except Exception as e:
