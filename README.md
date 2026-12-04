@@ -126,6 +126,7 @@ Run `make help` to list all targets.
 * `make down` stops everything and keeps the data volumes.
 * `make purge` runs the retention purge now.
 * `make backup` saves the scan results and the threat intel database to `backups/`. `make restore d=backups/FOLDER` puts one back.
+* `make docker-clean` frees disk space Docker no longer needs, such as old build cache and leftover image layers. It never touches your data. See [Free disk space](docs/quick-reference.md#free-disk-space).
 * `make test` runs the tests that need no Docker. It needs the packages in `requirements.txt` and `requirements-dev.txt`.
 * `make lint` runs `ruff` for real errors only.
 * `make security` runs `bandit` and `pip-audit` when installed, then the secret and privacy check.
