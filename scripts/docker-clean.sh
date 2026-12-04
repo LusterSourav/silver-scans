@@ -2,7 +2,7 @@
 # Free disk space that Docker no longer needs. Safe to run at any time.
 #
 # It removes only these, all of which Docker rebuilds or recreates on demand:
-#   * build cache older than CLEAN_CACHE_AGE (default 72h), so recent builds stay fast
+#   * build cache older than CLEAN_CACHE_AGE (default 24h), so recent builds stay fast
 #   * dangling images, the old layers left behind after a rebuild
 #   * stopped silver-scan containers older than a day, such as finished one off tools
 #
@@ -10,7 +10,7 @@
 # so scan results, threat intel data, and MISP data stay untouched.
 set -euo pipefail
 
-AGE="${CLEAN_CACHE_AGE:-72h}"
+AGE="${CLEAN_CACHE_AGE:-24h}"
 DOCKER="$(command -v docker || echo /usr/local/bin/docker)"
 
 if ! "$DOCKER" info >/dev/null 2>&1; then
