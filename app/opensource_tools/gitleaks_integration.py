@@ -1,14 +1,15 @@
 """
-GitLeaks Integration - Secrets detection in git repositories
+GitLeaks integration for secrets detection in git repositories
 Open source alternative to GitGuardian, GitHub Secret Scanning
 """
 import asyncio
 import logging
 import json
-import os
-from typing import Dict, List, Optional, Any
+from pathlib import Path
+from typing import Dict
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,7 @@ class GitLeaksIntegration(OpenSourceToolBase):
             cmd.append('--exit-code')
             cmd.append('0')  # Don't fail on findings
             
-            proc = await asyncio.create_subprocess_exec(
+            proc = await safe_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
