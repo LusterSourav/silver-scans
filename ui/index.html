@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en" data-scene="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#121110" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="format-detection" content="telephone=no" />
+  <meta name="referrer" content="no-referrer" />
+  <title>Silver Scan</title>
+  <meta name="description" content="Silver Scan, private Android APK forensics" />
+  <link rel="stylesheet" href="styles.css?v=26" />
+</head>
+<body class="is-loading">
+  <main class="hero" id="hero">
+    <!-- Background, the real time Three.js scene (built from src/scene.js into assets/js/scene.js) -->
+    <div class="hero__bg" aria-hidden="true">
+      <canvas id="gl" class="hero__canvas" tabindex="-1"></canvas>
+      <img id="posterFallback" class="hero__poster" src="assets/img/crimson-poster.webp" alt="" hidden />
+      <div class="hero__vignette"></div>
+    </div>
+
+    <button class="btn-menu js-ui-top" aria-label="Open menu" aria-expanded="false" aria-controls="menu">
+      <span></span><span></span>
+    </button>
+    <button class="btn-results js-ui-top" id="resultsBtn" type="button" aria-haspopup="dialog" aria-controls="results">Results</button>
+    <button class="btn-apply js-ui-top" type="button" data-open="upload">Scan APK</button>
+
+    <!-- Page selector, one page per verdict -->
+    <div class="scenes js-ui-top" role="group" aria-label="Result pages">
+      <button class="scenes__arrow" data-dir="-1" aria-label="Previous page">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button class="scenes__thumb" data-scene="0" aria-label="Suspicious scans">
+        <img src="assets/img/thumb-dark.png" alt="" />
+        <span class="scenes__tag">Suspicious</span>
+      </button>
+      <button class="scenes__thumb is-active" data-scene="1" aria-label="Clear scans">
+        <img src="assets/img/thumb-light.png" alt="" />
+        <span class="scenes__tag">Clear</span>
+      </button>
+      <button class="scenes__thumb" data-scene="2" aria-label="Deep threats">
+        <img src="assets/img/thumb-crimson.png" alt="" />
+        <span class="scenes__tag">Threats</span>
+      </button>
+      <button class="scenes__arrow" data-dir="1" aria-label="Next page">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+
+    <p class="hint js-ui-bottom" aria-hidden="true"><span></span><span></span><span></span></p>
+  </main>
+
+  <!-- Menu -->
+  <nav class="menu" id="menu" aria-label="Main" hidden>
+    <ul class="menu__list">
+      <li><a href="#services" data-sheet="services"><small>01</small>Services</a></li>
+      <li><a href="#intel" data-sheet="intel"><small>02</small>Threat intel</a></li>
+      <li><a href="#privacy" data-sheet="privacy"><small>03</small>Privacy</a></li>
+      <li><a href="#access" data-sheet="access"><small>04</small>Access key</a></li>
+    </ul>
+    <div class="menu__sheet" aria-live="polite"></div>
+    <div class="menu__foot">
+      <span>Page</span>
+      <button class="chip" data-scene-btn="0">Suspicious</button>
+      <button class="chip" data-scene-btn="1">Clear</button>
+      <button class="chip" data-scene-btn="2">Threats</button>
+      <button class="chip" data-replay>Replay intro</button>
+    </div>
+  </nav>
+
+  <!-- Access key -->
+  <dialog class="modal" id="keyDialog" aria-labelledby="keyTitle">
+    <form class="modal__box" id="keyForm" method="dialog" novalidate>
+      <button class="modal__x" value="close" aria-label="Close" formnovalidate>&times;</button>
+      <h2 id="keyTitle">Connect</h2>
+      <p class="modal__lead">Enter an API key from API_KEYS in your .env file. It is kept only for this browser tab.</p>
+      <label>API key<input name="key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="512" required autofocus aria-describedby="keyErr" /></label>
+      <p class="modal__err" id="keyErr" role="alert"></p>
+      <button class="btn-primary" type="submit" value="submit">Connect</button>
+    </form>
+  </dialog>
+
+  <!-- Upload -->
+  <dialog class="modal" id="upload" aria-labelledby="uploadTitle">
+    <form class="modal__box" id="uploadForm" method="dialog" novalidate>
+      <button class="modal__x" value="close" aria-label="Close" formnovalidate>&times;</button>
+      <h2 id="uploadTitle">Scan an APK</h2>
+      <p class="modal__lead">The file is analysed on this machine. Nothing is sent to outside services unless sharing is turned on in .env.</p>
+      <label class="drop" id="drop">
+        <input name="file" id="apkFile" type="file" accept=".apk,application/vnd.android.package-archive" aria-describedby="uploadErr" />
+        <span class="drop__text" id="dropText">Drop an .apk here or click to choose</span>
+      </label>
+      <p class="modal__err" id="uploadErr" role="alert"></p>
+      <ol class="progress" id="progress" aria-label="Scan progress" hidden>
+        <li data-step="upload">Upload</li><li data-step="queue">Queued</li><li data-step="scan">Scanning</li><li data-step="done">Verdict</li>
+      </ol>
+      <button class="btn-primary" type="submit" value="submit">Start scan</button>
+    </form>
+  </dialog>
+
+  <!-- Results, every scan of the current page as a grid of tiles -->
+  <dialog class="results" id="results" aria-labelledby="resultsTitle">
+    <header class="results__top">
+      <h1 class="results__mast" id="resultsTitle"></h1>
+      <button type="button" class="results__x" data-close aria-label="Close results"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </header>
+    <div class="results__body" id="resultsBody"></div>
+  </dialog>
+
+  <!-- Scan detail -->
+  <dialog class="modal modal--wide" id="detail" aria-labelledby="detailTitle">
+    <div class="modal__box">
+      <button class="modal__x" type="button" data-close aria-label="Close">&times;</button>
+      <h2 id="detailTitle">Scan</h2>
+      <div id="detailBody"></div>
+    </div>
+  </dialog>
+
+  <div class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="assets/js/scene.js?v=20"></script>
+  <script src="main.js?v=26"></script>
+  <script src="app.js?v=26"></script>
+</body>
+</html>
