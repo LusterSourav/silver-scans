@@ -1,18 +1,31 @@
 """
-Built-in Enrichment Plugins
-Enrichment plugins for GeoIP, VirusTotal, ThreatFox, MISP, Abuse.ch, Hybrid Analysis, GreyNoise, Shodan, PassiveTotal, AlienVault OTX
+Builtin enrichment plugins
+Enrichment plugins for GeoIP, VirusTotal, ThreatFox, MISP, Abuse.ch, Hybrid Analysis, GreyNoise, Shodan, PassiveTotal, AlienVault OTX, and CIRCL
 """
 import asyncio
 import logging
-import json
 import hashlib
-from typing import Dict, List, Optional, Any
-from dataclasses import dataclass
+import re
+from typing import Dict, List
 from datetime import datetime
-import asyncio
-import aiohttp
+from urllib.parse import quote
 
+from . import ioc as ioc_utils
+from .log_redact import redact_exception
 from .platform import ThreatIntelPlugin, ThreatIntelItem
+from .security import check_url_syntax, env_flag, json_limited, make_session, tls_context
+
+MAX_ENRICH_JSON = 5 * 1024 * 1024
+_PULSE_ID = re.compile(r"^[A-Za-z0-9]{1,64}$")
+
+
+def _seg(value) -> str:
+    """Percent-encode a value for use as one URL path segment (no slash, dot-dot or query can survive)."""
+    return quote(str(value), safe="")
+
+
+def _ts(value) -> datetime:
+    return ioc_utils.parse_timestamp(value) or datetime.now()
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +66,7 @@ class GeoIPEnrichmentPlugin(ThreatIntelPlugin):
                     "accuracy_radius": response.location.accuracy_radius
                 }
             except Exception as e:
-                logger.debug(f"GeoIP city lookup failed for {item.value}: {e}")
+                logger.debug(f"GeoIP city lookup failed for {item.value}: {redact_exception(e)}")
         
         if item.type in ["ipv4", "ipv6", "ip"] and self.asn_db:
             try:
@@ -65,7 +78,7 @@ class GeoIPEnrichmentPlugin(ThreatIntelPlugin):
                     "organization": response.autonomous_system_organization
                 }
             except Exception as e:
-                logger.debug(f"GeoIP ASN lookup failed for {item.value}: {e}")
+                logger.debug(f"GeoIP ASN lookup failed for {item.value}: {redact_exception(e)}")
         
         return item
     
@@ -93,9 +106,9 @@ class VirusTotalEnrichmentPlugin(ThreatIntelPlugin):
     async def initialize(self):
         self.api_key = self.platform.config.get("virustotal_api_key")
         if self.api_key:
-            self.session = aiohttp.ClientSession(
+            self.session = make_session(
                 headers={"x-apikey": self.api_key},
-                timeout=aiohttp.ClientTimeout(total=30)
+                total=30
             )
             logger.info("VirusTotal enrichment initialized")
         else:
@@ -139,11 +152,11 @@ class VirusTotalEnrichmentPlugin(ThreatIntelPlugin):
                 url_id = base64.urlsafe_b64encode(item.value.encode()).decode().strip("=")
                 url = f"https://www.virustotal.com/api/v3/{endpoint}/{url_id}"
             else:
-                url = f"https://www.virustotal.com/api/v3/{endpoint}/{item.value}"
+                url = f"https://www.virustotal.com/api/v3/{endpoint}/{_seg(item.value)}"
             
             async with self.session.get(url) as resp:
                 if resp.status == 200:
-                    data = await resp.json()
+                    data = await json_limited(resp, MAX_ENRICH_JSON)
                     item.context["virustotal"] = self._parse_vt_response(data, item.type)
                 elif resp.status == 404:
                     item.context["virustotal"] = {"not_found": True}
@@ -151,7 +164,7 @@ class VirusTotalEnrichmentPlugin(ThreatIntelPlugin):
                     logger.warning("VirusTotal rate limit exceeded")
         
         except Exception as e:
-            logger.error(f"VirusTotal enrichment error for {item.value}: {e}")
+            logger.error(f"VirusTotal enrichment error for {item.value}: {redact_exception(e)}")
         
         return item
     
@@ -220,7 +233,7 @@ class ThreatFoxEnrichmentPlugin(ThreatIntelPlugin):
         self.session = None
     
     async def initialize(self):
-        self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+        self.session = make_session(total=30)
         logger.info("ThreatFox enrichment initialized")
     
     async def enrich(self, item: ThreatIntelItem) -> ThreatIntelItem:
@@ -234,11 +247,11 @@ class ThreatFoxEnrichmentPlugin(ThreatIntelPlugin):
                     json={"query": "search_ioc", "search_term": item.value}
                 ) as resp:
                     if resp.status == 200:
-                        data = await resp.json()
+                        data = await json_limited(resp, MAX_ENRICH_JSON)
                         if data.get("data"):
                             item.context["threatfox"] = data["data"]
             except Exception as e:
-                logger.error(f"ThreatFox enrichment error for {item.value}: {e}")
+                logger.error(f"ThreatFox enrichment error for {item.value}: {redact_exception(e)}")
         
         return item
     
@@ -255,7 +268,7 @@ class ThreatFoxEnrichmentPlugin(ThreatIntelPlugin):
                     json={"query": "malinfo", "malware": query["malware"], "limit": 100}
                 ) as resp:
                     if resp.status == 200:
-                        data = await resp.json()
+                        data = await json_limited(resp, MAX_ENRICH_JSON)
                         for entry in data.get("data", []):
                             for ioc in entry.get("iocs", []):
                                 results.append(ThreatIntelItem(
@@ -265,8 +278,8 @@ class ThreatFoxEnrichmentPlugin(ThreatIntelPlugin):
                                     confidence=0.9,
                                     severity="HIGH",
                                     source="threatfox",
-                                    first_seen=datetime.fromisoformat(ioc["first_seen"].replace("Z", "+00:00")),
-                                    last_seen=datetime.fromisoformat(ioc["last_seen"].replace("Z", "+00:00")),
+                                    first_seen=_ts(ioc.get("first_seen")),
+                                    last_seen=_ts(ioc.get("last_seen")),
                                     tags=["threatfox", "malware", entry.get("malware", "")],
                                     context={
                                         "malware": entry.get("malware"),
@@ -278,7 +291,7 @@ class ThreatFoxEnrichmentPlugin(ThreatIntelPlugin):
                                     tlp="WHITE"
                                 ))
         except Exception as e:
-            logger.error(f"ThreatFox hunt error: {e}")
+            logger.error(f"ThreatFox hunt error: {redact_exception(e)}")
         
         return results
     
@@ -311,18 +324,29 @@ class MISPEnrichmentPlugin(ThreatIntelPlugin):
         self.misp_url = None
         self.misp_key = None
         self.session = None
+        self._ssl = None
     
     async def initialize(self):
         self.misp_url = self.platform.config.get("misp_url")
         self.misp_key = self.platform.config.get("misp_key")
         if self.misp_url and self.misp_key:
-            self.session = aiohttp.ClientSession(
+            self.misp_url = str(self.misp_url).strip().rstrip("/")
+            try:
+                parts = check_url_syntax(self.misp_url)
+            except ValueError as e:
+                logger.warning("MISP_URL rejected: %s", e)
+                self.misp_url = None
+                return
+            # Certificates are verified. MISP_CA_CERT trusts a private CA (a self signed MISP).
+            # LIVING_INTEL_ALLOW_INSECURE_TLS=true turns verification off, loudly, for MISP only.
+            self._ssl = tls_context("MISP_CA_CERT", "MISPEnrichment", verify=not env_flag("LIVING_INTEL_ALLOW_INSECURE_TLS"))
+            self.session = make_session(
                 headers={
                     "Authorization": self.misp_key,
                     "Accept": "application/json",
                     "Content-Type": "application/json"
                 },
-                timeout=aiohttp.ClientTimeout(total=30)
+                total=30
             )
             logger.info("MISP enrichment initialized")
         else:
@@ -344,15 +368,17 @@ class MISPEnrichmentPlugin(ThreatIntelPlugin):
             
             async with self.session.post(
                 f"{self.misp_url}/attributes/restSearch",
-                json=search_data
+                json=search_data,
+                ssl=self._ssl,
+                allow_redirects=False
             ) as resp:
                 if resp.status == 200:
-                    data = await resp.json()
+                    data = await json_limited(resp, MAX_ENRICH_JSON)
                     if data.get("response", {}).get("Attribute"):
                         item.context["misp"] = data["response"]["Attribute"]
         
         except Exception as e:
-            logger.error(f"MISP enrichment error for {item.value}: {e}")
+            logger.error(f"MISP enrichment error for {item.value}: {redact_exception(e)}")
         
         return item
     
@@ -389,10 +415,12 @@ class MISPEnrichmentPlugin(ThreatIntelPlugin):
             
             async with self.session.post(
                 f"{self.misp_url}/events/restSearch",
-                json=search_data
+                json=search_data,
+                ssl=self._ssl,
+                allow_redirects=False
             ) as resp:
                 if resp.status == 200:
-                    data = await resp.json()
+                    data = await json_limited(resp, MAX_ENRICH_JSON)
                     for event in data.get("response", []):
                         for attr in event.get("Event", {}).get("Attribute", []):
                             results.append(ThreatIntelItem(
@@ -402,8 +430,8 @@ class MISPEnrichmentPlugin(ThreatIntelPlugin):
                                 confidence=0.8,
                                 severity="MEDIUM",
                                 source="misp",
-                                first_seen=datetime.fromisoformat(attr.get("timestamp", "").replace("Z", "+00:00")),
-                                last_seen=datetime.fromisoformat(event.get("Event", {}).get("date", "").replace("Z", "+00:00")),
+                                first_seen=_ts(attr.get("timestamp")),
+                                last_seen=_ts(event.get("Event", {}).get("date")),
                                 tags=["misp"] + event.get("Event", {}).get("Tag", []),
                                 context={
                                     "event_id": event.get("Event", {}).get("id"),
@@ -414,7 +442,7 @@ class MISPEnrichmentPlugin(ThreatIntelPlugin):
                                 tlp="WHITE"
                             ))
         except Exception as e:
-            logger.error(f"MISP hunt error: {e}")
+            logger.error(f"MISP hunt error: {redact_exception(e)}")
         
         return results
     
@@ -451,7 +479,7 @@ class AbuseCHEnrichmentPlugin(ThreatIntelPlugin):
         self.session = None
     
     async def initialize(self):
-        self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+        self.session = make_session(total=30)
         logger.info("Abuse.ch enrichment initialized")
     
     async def enrich(self, item: ThreatIntelItem) -> ThreatIntelItem:
@@ -473,26 +501,26 @@ class AbuseCHEnrichmentPlugin(ThreatIntelPlugin):
     async def _check_feodo(self, item: ThreatIntelItem):
         try:
             async with self.session.get(
-                f"https://feodotracker.abuse.ch/api/v1/ip/{item.value}/"
+                f"https://feodotracker.abuse.ch/api/v1/ip/{_seg(item.value)}/"
             ) as resp:
                 if resp.status == 200:
-                    data = await resp.json()
+                    data = await json_limited(resp, MAX_ENRICH_JSON)
                     if data.get("data"):
                         item.context["abuse_ch_feodo"] = data["data"]
         except Exception as e:
-            logger.debug(f"Feodo check failed for {item.value}: {e}")
+            logger.debug(f"Feodo check failed for {item.value}: {redact_exception(e)}")
     
     async def _check_sslbl(self, item: ThreatIntelItem):
         try:
             async with self.session.get(
-                f"https://sslbl.abuse.ch/api/v1/ip/{item.value}/"
+                f"https://sslbl.abuse.ch/api/v1/ip/{_seg(item.value)}/"
             ) as resp:
                 if resp.status == 200:
-                    data = await resp.json()
+                    data = await json_limited(resp, MAX_ENRICH_JSON)
                     if data.get("data"):
                         item.context["abuse_ch_sslbl"] = data["data"]
         except Exception as e:
-            logger.debug(f"SSLBL check failed for {item.value}: {e}")
+            logger.debug(f"SSLBL check failed for {item.value}: {redact_exception(e)}")
     
     async def _check_urlhaus(self, item: ThreatIntelItem):
         try:
@@ -506,11 +534,11 @@ class AbuseCHEnrichmentPlugin(ThreatIntelPlugin):
                 data={"url": search_value}
             ) as resp:
                 if resp.status == 200:
-                    data = await resp.json()
+                    data = await json_limited(resp, MAX_ENRICH_JSON)
                     if data.get("query_status") == "ok":
                         item.context["abuse_ch_urlhaus"] = data
         except Exception as e:
-            logger.debug(f"URLhaus check failed for {item.value}: {e}")
+            logger.debug(f"URLhaus check failed for {item.value}: {redact_exception(e)}")
     
     async def cleanup(self):
         if self.session:
@@ -532,13 +560,13 @@ class HybridAnalysisEnrichmentPlugin(ThreatIntelPlugin):
     async def initialize(self):
         self.api_key = self.platform.config.get("hybrid_analysis_api_key")
         if self.api_key:
-            self.session = aiohttp.ClientSession(
+            self.session = make_session(
                 headers={
                     "api-key": self.api_key,
                     "User-Agent": "Falcon Sandbox",
                     "Accept": "application/json"
                 },
-                timeout=aiohttp.ClientTimeout(total=30)
+                total=30
             )
             logger.info("Hybrid Analysis enrichment initialized")
         else:
@@ -551,14 +579,14 @@ class HybridAnalysisEnrichmentPlugin(ThreatIntelPlugin):
         if item.type in ["hash", "md5", "sha1", "sha256", "sha512"]:
             try:
                 async with self.session.get(
-                    f"https://www.hybrid-analysis.com/api/v2/search/hash/{item.value}"
+                    f"https://www.hybrid-analysis.com/api/v2/search/hash/{_seg(item.value)}"
                 ) as resp:
                     if resp.status == 200:
-                        data = await resp.json()
+                        data = await json_limited(resp, MAX_ENRICH_JSON)
                         if data.get("result"):
                             item.context["hybrid_analysis"] = data["result"]
             except Exception as e:
-                logger.error(f"Hybrid Analysis enrichment error for {item.value}: {e}")
+                logger.error(f"Hybrid Analysis enrichment error for {item.value}: {redact_exception(e)}")
         
         return item
     
@@ -582,12 +610,12 @@ class GreyNoiseEnrichmentPlugin(ThreatIntelPlugin):
     async def initialize(self):
         self.api_key = self.platform.config.get("greynoise_api_key")
         if self.api_key:
-            self.session = aiohttp.ClientSession(
+            self.session = make_session(
                 headers={
                     "key": self.api_key,
                     "Accept": "application/json"
                 },
-                timeout=aiohttp.ClientTimeout(total=30)
+                total=30
             )
             logger.info("GreyNoise enrichment initialized")
         else:
@@ -600,15 +628,15 @@ class GreyNoiseEnrichmentPlugin(ThreatIntelPlugin):
         if item.type in ["ipv4", "ipv6", "ip"]:
             try:
                 async with self.session.get(
-                    f"https://api.greynoise.io/v3/community/{item.value}"
+                    f"https://api.greynoise.io/v3/community/{_seg(item.value)}"
                 ) as resp:
                     if resp.status == 200:
-                        data = await resp.json()
+                        data = await json_limited(resp, MAX_ENRICH_JSON)
                         item.context["greynoise"] = data
                     elif resp.status == 404:
                         item.context["greynoise"] = {"seen": False}
             except Exception as e:
-                logger.error(f"GreyNoise enrichment error for {item.value}: {e}")
+                logger.error(f"GreyNoise enrichment error for {item.value}: {redact_exception(e)}")
         
         return item
     
@@ -632,8 +660,8 @@ class ShodanEnrichmentPlugin(ThreatIntelPlugin):
     async def initialize(self):
         self.api_key = self.platform.config.get("shodan_api_key")
         if self.api_key:
-            self.session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=30)
+            self.session = make_session(
+                total=30
             )
             logger.info("Shodan enrichment initialized")
         else:
@@ -646,16 +674,16 @@ class ShodanEnrichmentPlugin(ThreatIntelPlugin):
         if item.type in ["ipv4", "ipv6", "ip"]:
             try:
                 async with self.session.get(
-                    f"https://api.shodan.io/shodan/host/{item.value}",
+                    f"https://api.shodan.io/shodan/host/{_seg(item.value)}",
                     params={"key": self.api_key}
                 ) as resp:
                     if resp.status == 200:
-                        data = await resp.json()
+                        data = await json_limited(resp, MAX_ENRICH_JSON)
                         item.context["shodan"] = self._parse_shodan(data)
                     elif resp.status == 404:
                         item.context["shodan"] = {"not_found": True}
             except Exception as e:
-                logger.error(f"Shodan enrichment error for {item.value}: {e}")
+                logger.error(f"Shodan enrichment error for {item.value}: {redact_exception(e)}")
         
         return item
     
@@ -699,12 +727,12 @@ class PassiveTotalEnrichmentPlugin(ThreatIntelPlugin):
         if self.username and self.api_key:
             import base64
             auth = base64.b64encode(f"{self.username}:{self.api_key}".encode()).decode()
-            self.session = aiohttp.ClientSession(
+            self.session = make_session(
                 headers={
                     "Authorization": f"Basic {auth}",
                     "Accept": "application/json"
                 },
-                timeout=aiohttp.ClientTimeout(total=30)
+                total=30
             )
             logger.info("PassiveTotal enrichment initialized")
         else:
@@ -721,26 +749,26 @@ class PassiveTotalEnrichmentPlugin(ThreatIntelPlugin):
                 else:
                     await self._enrich_ip(item)
             except Exception as e:
-                logger.error(f"PassiveTotal enrichment error for {item.value}: {e}")
+                logger.error(f"PassiveTotal enrichment error for {item.value}: {redact_exception(e)}")
         
         return item
     
     async def _enrich_domain(self, item: ThreatIntelItem):
         async with self.session.get(
-            f"https://api.passivetotal.org/v2/dns/passive",
+            "https://api.passivetotal.org/v2/dns/passive",
             params={"query": item.value}
         ) as resp:
             if resp.status == 200:
-                data = await resp.json()
+                data = await json_limited(resp, MAX_ENRICH_JSON)
                 item.context["passivetotal"] = data
     
     async def _enrich_ip(self, item: ThreatIntelItem):
         async with self.session.get(
-            f"https://api.passivetotal.org/v2/dns/passive",
+            "https://api.passivetotal.org/v2/dns/passive",
             params={"query": item.value}
         ) as resp:
             if resp.status == 200:
-                data = await resp.json()
+                data = await json_limited(resp, MAX_ENRICH_JSON)
                 item.context["passivetotal"] = data
     
     async def cleanup(self):
@@ -763,12 +791,12 @@ class AlienVaultOTXEnrichmentPlugin(ThreatIntelPlugin):
     async def initialize(self):
         self.api_key = self.platform.config.get("otx_api_key")
         if self.api_key:
-            self.session = aiohttp.ClientSession(
+            self.session = make_session(
                 headers={
                     "X-OTX-API-KEY": self.api_key,
                     "Accept": "application/json"
                 },
-                timeout=aiohttp.ClientTimeout(total=30)
+                total=30
             )
             logger.info("AlienVault OTX enrichment initialized")
         else:
@@ -798,13 +826,13 @@ class AlienVaultOTXEnrichmentPlugin(ThreatIntelPlugin):
                     return item
                 
                 async with self.session.get(
-                    f"https://otx.alienvault.com/api/v1/indicators/{endpoint}/{item.value}/general"
+                    f"https://otx.alienvault.com/api/v1/indicators/{endpoint}/{_seg(item.value)}/general"
                 ) as resp:
                     if resp.status == 200:
-                        data = await resp.json()
+                        data = await json_limited(resp, MAX_ENRICH_JSON)
                         item.context["alienvault_otx"] = data
             except Exception as e:
-                logger.error(f"AlienVault OTX enrichment error for {item.value}: {e}")
+                logger.error(f"AlienVault OTX enrichment error for {item.value}: {redact_exception(e)}")
         
         return item
     
@@ -815,12 +843,13 @@ class AlienVaultOTXEnrichmentPlugin(ThreatIntelPlugin):
             return results
         
         try:
-            if query.get("pulse"):
+            pulse = query.get("pulse")
+            if isinstance(pulse, str) and _PULSE_ID.match(pulse):
                 async with self.session.get(
-                    f"https://otx.alienvault.com/api/v1/pulses/{query['pulse']}"
+                    f"https://otx.alienvault.com/api/v1/pulses/{_seg(pulse)}"
                 ) as resp:
                     if resp.status == 200:
-                        data = await resp.json()
+                        data = await json_limited(resp, MAX_ENRICH_JSON)
                         for indicator in data.get("indicators", []):
                             results.append(ThreatIntelItem(
                                 id=indicator.get("id", hashlib.sha256(f"{indicator['indicator']}:otx".encode()).hexdigest()[:16]),
@@ -829,8 +858,8 @@ class AlienVaultOTXEnrichmentPlugin(ThreatIntelPlugin):
                                 confidence=0.8,
                                 severity="MEDIUM",
                                 source="alienvault_otx",
-                                first_seen=datetime.fromisoformat(indicator.get("created", "").replace("Z", "+00:00")),
-                                last_seen=datetime.fromisoformat(data.get("modified", "").replace("Z", "+00:00")),
+                                first_seen=_ts(indicator.get("created")),
+                                last_seen=_ts(data.get("modified")),
                                 tags=["alienvault_otx", "pulse"] + data.get("tags", []),
                                 context={
                                     "pulse_id": data.get("id"),
@@ -845,7 +874,7 @@ class AlienVaultOTXEnrichmentPlugin(ThreatIntelPlugin):
                                 tlp="WHITE"
                             ))
         except Exception as e:
-            logger.error(f"OTX hunt error: {e}")
+            logger.error(f"OTX hunt error: {redact_exception(e)}")
         
         return results
     
@@ -873,135 +902,79 @@ class AlienVaultOTXEnrichmentPlugin(ThreatIntelPlugin):
 
 
 class CIRCLEnrichmentPlugin(ThreatIntelPlugin):
-    """Enrich with CIRCL (Computer Incident Response Center Luxembourg) services"""
-    
+    """Enrich with the free public CIRCL services, which need no API key.
+
+    * Hashes go to CIRCL hashlookup, a database of known files. A match means the file is a known, usually benign, file.
+    * CVE identifiers go to the CIRCL vulnerability lookup.
+    CIRCL passive DNS needs an account, so this plugin does not use it.
+    """
+
+    HASH_TYPES = {32: "md5", 40: "sha1", 64: "sha256"}
+
     def __init__(self, platform):
         super().__init__(platform)
         self.name = "CIRCLEnrichment"
-        self.version = "1.0.0"
-        self.description = "Enrich with CIRCL passive DNS, SSL, and CVE services"
+        self.version = "1.1.0"
+        self.description = "Enrich hashes with CIRCL hashlookup and CVEs with CIRCL vulnerability lookup"
         self.author = "Living Intel Platform"
         self.session = None
-    
+
     async def initialize(self):
-        self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+        self.session = make_session(total=30)
         logger.info("CIRCL enrichment initialized")
-    
+
     async def enrich(self, item: ThreatIntelItem) -> ThreatIntelItem:
         if not self.session:
             return item
-        
-        if item.type in ["domain", "ipv4", "ipv6", "ip"]:
-            # Passive DNS
-            await self._check_passive_dns(item)
-        
-        if item.type in ["hash", "md5", "sha1", "sha256", "sha512"]:
-            # Malware information
-            await self._check_malware(item)
-        
-        if item.type == "cve":
-            # CVE information
+        if item.type in ["hash", "md5", "sha1", "sha256"]:
+            await self._check_hash(item)
+        elif item.type == "cve":
             await self._check_cve(item)
-        
         return item
-    
-    async def _check_passive_dns(self, item: ThreatIntelItem):
+
+    async def _check_hash(self, item: ThreatIntelItem):
+        value = str(item.value).strip().lower()
+        hash_type = self.HASH_TYPES.get(len(value))
+        if not hash_type or not all(c in "0123456789abcdef" for c in value):
+            return
         try:
-            async with self.session.get(
-                f"https://www.circl.lu/pdns/query/{item.value}"
-            ) as resp:
+            async with self.session.get(f"https://hashlookup.circl.lu/lookup/{hash_type}/{_seg(value)}") as resp:
                 if resp.status == 200:
-                    data = await resp.json()
-                    if data.get("results"):
-                        item.context["circl_passive_dns"] = data["results"]
+                    data = await json_limited(resp, MAX_ENRICH_JSON)
+                    item.context["circl_hashlookup"] = {
+                        "known_file": True,
+                        "file_name": data.get("FileName"),
+                        "source": data.get("source"),
+                        "trust": data.get("hashlookup:trust"),
+                    }
+                elif resp.status == 404:
+                    item.context["circl_hashlookup"] = {"known_file": False}
         except Exception as e:
-            logger.debug(f"CIRCL passive DNS check failed for {item.value}: {e}")
-    
-    async def _check_malware(self, item: ThreatIntelItem):
-        try:
-            async with self.session.get(
-                f"https://www.circl.lu/api/malware/{item.value}"
-            ) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    item.context["circl_malware"] = data
-        except Exception as e:
-            logger.debug(f"CIRCL malware check failed for {item.value}: {e}")
-    
+            logger.debug(f"CIRCL hashlookup failed for {value}: {redact_exception(e)}")
+
     async def _check_cve(self, item: ThreatIntelItem):
+        cve = str(item.value).strip().upper()
+        if not cve.startswith("CVE-"):
+            return
         try:
-            async with self.session.get(
-                f"https://cve.circl.lu/api/cve/{item.value}"
-            ) as resp:
+            async with self.session.get(f"https://cve.circl.lu/api/cve/{_seg(cve)}") as resp:
                 if resp.status == 200:
-                    data = await resp.json()
-                    item.context["circl_cve"] = data
+                    data = await json_limited(resp, MAX_ENRICH_JSON)
+                    cna = ((data.get("containers") or {}).get("cna") or {})
+                    descriptions = cna.get("descriptions") or []
+                    item.context["circl_cve"] = {
+                        "state": (data.get("cveMetadata") or {}).get("state"),
+                        "title": cna.get("title"),
+                        "description": descriptions[0].get("value") if descriptions else None,
+                    }
         except Exception as e:
-            logger.debug(f"CIRCL CVE check failed for {item.value}: {e}")
-    
+            logger.debug(f"CIRCL CVE lookup failed for {cve}: {redact_exception(e)}")
+
     async def cleanup(self):
         if self.session:
             await self.session.close()
 
 
-class CiscoTalosEnrichmentPlugin(ThreatIntelPlugin):
-    """Enrich with Cisco Talos Intelligence"""
-    
-    def __init__(self, platform):
-        super().__init__(platform)
-        self.name = "CiscoTalosEnrichment"
-        self.version = "1.0.0"
-        self.description = "Enrich IPs and domains with Cisco Talos reputation"
-        self.author = "Living Intel Platform"
-        self.session = None
-    
-    async def initialize(self):
-        self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
-        logger.info("Cisco Talos enrichment initialized")
-    
-    async def enrich(self, item: ThreatIntelItem) -> ThreatIntelItem:
-        if not self.session:
-            return item
-        
-        if item.type in ["ipv4", "ipv6", "ip"]:
-            await self._check_ip_reputation(item)
-        elif item.type == "domain":
-            await self._check_domain_reputation(item)
-        
-        return item
-    
-    async def _check_ip_reputation(self, item: ThreatIntelItem):
-        try:
-            async with self.session.get(
-                f"https://talosintelligence.com/reputation_center/lookup",
-                params={"search": item.value}
-            ) as resp:
-                if resp.status == 200:
-                    # Parse HTML response
-                    text = await resp.text()
-                    # Would need HTML parsing
-                    item.context["talos_reputation"] = {"raw": text[:5000]}
-        except Exception as e:
-            logger.debug(f"Talos IP reputation check failed for {item.value}: {e}")
-    
-    async def _check_domain_reputation(self, item: ThreatIntelItem):
-        try:
-            async with self.session.get(
-                f"https://talosintelligence.com/reputation_center/lookup",
-                params={"search": item.value}
-            ) as resp:
-                if resp.status == 200:
-                    text = await resp.text()
-                    item.context["talos_reputation"] = {"raw": text[:5000]}
-        except Exception as e:
-            logger.debug(f"Talos domain reputation check failed for {item.value}: {e}")
-    
-    async def cleanup(self):
-        if self.session:
-            await self.session.close()
-
-
-# Enrichment plugin registry
 ENRICHMENT_PLUGINS = {
     "geoip": GeoIPEnrichmentPlugin,
     "virustotal": VirusTotalEnrichmentPlugin,
@@ -1014,7 +987,6 @@ ENRICHMENT_PLUGINS = {
     "passivetotal": PassiveTotalEnrichmentPlugin,
     "alienvault_otx": AlienVaultOTXEnrichmentPlugin,
     "circl": CIRCLEnrichmentPlugin,
-    "cisco_talos": CiscoTalosEnrichmentPlugin
 }
 
 
