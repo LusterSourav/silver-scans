@@ -1,29 +1,18 @@
-import os
-import shutil
+"""Upload storage helpers. Ownership comes from the owner record written at upload time."""
+from app import retention
+from app.config import settings
 
-UPLOAD_DIR = "/data/uploads"
 
 async def get_user_file_count(user_id: str) -> int:
-    """Get file count for a user"""
-    if not os.path.exists(UPLOAD_DIR):
-        return 0
+    """Count uploads still on disk that belong to this user."""
+    import os
     count = 0
-    for f in os.listdir(UPLOAD_DIR):
-        if f.startswith(user_id + "_") or f"_{user_id}_" in f:
+    for rec in retention.list_owner_records(user_id, settings.upload_dir):
+        if os.path.exists(os.path.join(settings.upload_dir, f"{rec.get('file_id')}.apk")):
             count += 1
     return count
 
+
 async def delete_user_files(user_id: str) -> int:
-    """Delete all uploaded files for a user"""
-    if not os.path.exists(UPLOAD_DIR):
-        return 0
-    deleted = 0
-    for f in os.listdir(UPLOAD_DIR):
-        if f.startswith(user_id + "_") or f"_{user_id}_" in f:
-            file_path = os.path.join(UPLOAD_DIR, f)
-            try:
-                os.remove(file_path)
-                deleted += 1
-            except Exception:
-                pass
-    return deleted
+    """Securely delete every upload that belongs to this user."""
+    return retention.delete_user_uploads(user_id, settings.upload_dir)
