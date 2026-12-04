@@ -3,6 +3,7 @@ Builtin enrichment plugins
 Enrichment plugins for GeoIP, VirusTotal, ThreatFox, MISP, Abuse.ch, Hybrid Analysis, GreyNoise, Shodan, PassiveTotal, AlienVault OTX, and CIRCL
 """
 import asyncio
+import os
 import logging
 import hashlib
 import re
@@ -29,6 +30,22 @@ def _ts(value) -> datetime:
 
 logger = logging.getLogger(__name__)
 
+
+
+
+def _cve_list(vulns) -> list:
+    """Shodan returns vulns as a list of CVE ids on the host endpoint and as a dict on others."""
+    if isinstance(vulns, dict):
+        vulns = list(vulns.keys())
+    if not isinstance(vulns, list):
+        return []
+    return [str(v)[:32] for v in vulns if isinstance(v, str)][:200]
+
+def _int_env(name: str, default: int, minimum: int = 0) -> int:
+    try:
+        return max(minimum, int(os.getenv(name, str(default))))
+    except ValueError:
+        return default
 
 class GeoIPEnrichmentPlugin(ThreatIntelPlugin):
     """Enrich IPs with GeoIP data from MaxMind GeoLite2"""
@@ -100,8 +117,16 @@ class VirusTotalEnrichmentPlugin(ThreatIntelPlugin):
         self.author = "Living Intel Platform"
         self.api_key = None
         self.session = None
-        self.rate_limit = 4  # requests per second
-        self.last_request = 0
+        # The free VirusTotal API allows 4 lookups a minute and 500 a day. Lookups beyond the
+        # budget are skipped, not queued, so enrichment never stalls behind VirusTotal.
+        self.per_minute = _int_env("VT_REQUESTS_PER_MINUTE", 4, minimum=1)
+        self.per_day = _int_env("VT_REQUESTS_PER_DAY", 500, minimum=1)
+        self._minute_calls: list = []
+        self._day_start = 0.0
+        self._day_count = 0
+        self._paused_until = 0.0
+        self._pause_logged = False
+        self.skipped = 0
     
     async def initialize(self):
         self.api_key = self.platform.config.get("virustotal_api_key")
@@ -114,14 +139,30 @@ class VirusTotalEnrichmentPlugin(ThreatIntelPlugin):
         else:
             logger.warning("VirusTotal API key not configured")
     
-    async def _rate_limit_wait(self):
+    def _take_budget(self) -> bool:
+        """Spend one lookup from the minute and day budgets. False means skip VirusTotal for now."""
         import time
         now = time.time()
-        elapsed = now - self.last_request
-        if elapsed < 1.0 / self.rate_limit:
-            await asyncio.sleep(1.0 / self.rate_limit - elapsed)
-        self.last_request = time.time()
-    
+        if now < self._paused_until:
+            return False
+        if now - self._day_start >= 86400:
+            self._day_start, self._day_count = now, 0
+        if self._day_count >= self.per_day:
+            return False
+        self._minute_calls = [t for t in self._minute_calls if now - t < 60]
+        if len(self._minute_calls) >= self.per_minute:
+            return False
+        self._minute_calls.append(now)
+        self._day_count += 1
+        return True
+
+    def _pause(self, seconds: float, reason: str):
+        import time
+        self._paused_until = time.time() + seconds
+        if not self._pause_logged:
+            self._pause_logged = True
+            logger.warning("VirusTotal %s, lookups paused for %d seconds", reason, int(seconds))
+
     async def enrich(self, item: ThreatIntelItem) -> ThreatIntelItem:
         if not self.api_key or not self.session:
             return item
@@ -143,8 +184,10 @@ class VirusTotalEnrichmentPlugin(ThreatIntelPlugin):
         if not endpoint:
             return item
         
-        await self._rate_limit_wait()
-        
+        if not self._take_budget():
+            self.skipped += 1
+            return item
+
         try:
             if endpoint == "urls":
                 # URL needs special encoding
@@ -158,10 +201,18 @@ class VirusTotalEnrichmentPlugin(ThreatIntelPlugin):
                 if resp.status == 200:
                     data = await json_limited(resp, MAX_ENRICH_JSON)
                     item.context["virustotal"] = self._parse_vt_response(data, item.type)
+                    self._pause_logged = False
                 elif resp.status == 404:
                     item.context["virustotal"] = {"not_found": True}
+                    self._pause_logged = False
                 elif resp.status == 429:
-                    logger.warning("VirusTotal rate limit exceeded")
+                    body = (await resp.text())[:500] if hasattr(resp, "text") else ""
+                    if "Quota" in body or "quota" in body:
+                        # The daily quota is used up, so wait an hour before checking again
+                        self._pause(3600, "daily quota used up")
+                    else:
+                        retry = resp.headers.get("Retry-After") if hasattr(resp, "headers") else None
+                        self._pause(float(retry) if retry and str(retry).isdigit() else 60, "rate limit reached")
         
         except Exception as e:
             logger.error(f"VirusTotal enrichment error for {item.value}: {redact_exception(e)}")
@@ -698,7 +749,7 @@ class ShodanEnrichmentPlugin(ThreatIntelPlugin):
             "ports": data.get("ports", []),
             "hostnames": data.get("hostnames", []),
             "domains": data.get("domains", []),
-            "vulns": list(data.get("vulns", {}).keys()) if data.get("vulns") else [],
+            "vulns": _cve_list(data.get("vulns")),
             "tags": data.get("tags", []),
             "last_update": data.get("last_update")
         }
