@@ -1,0 +1,16 @@
+{
+  "name": "neatbox-hero",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/scene.js --bundle --minify --format=esm --outfile=assets/js/scene.js",
+    "dev": "esbuild src/scene.js --bundle --format=esm --sourcemap --outfile=assets/js/scene.js --watch",
+    "verify:poster": "node tools/capture.cjs /tmp/crimson-capture.png && python3 tools/fingerprint.py verify poster/crimson-circuit-veil.fingerprint.json /tmp/crimson-capture.png"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}
