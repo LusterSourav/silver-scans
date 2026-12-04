@@ -271,6 +271,5 @@ INSERT INTO feeds.plugins (name, version, description, author, entry_point, enab
 ('ShodanEnrichment', '1.0.0', 'Enrich with Shodan internet scanning data', 'Living Intel Platform', 'living_intel.enrichment.ShodanEnrichmentPlugin', TRUE),
 ('PassiveTotalEnrichment', '1.0.0', 'Enrich with PassiveTotal passive DNS', 'Living Intel Platform', 'living_intel.enrichment.PassiveTotalEnrichmentPlugin', TRUE),
 ('AlienVaultOTXEnrichment', '1.0.0', 'Enrich with AlienVault OTX pulse data', 'Living Intel Platform', 'living_intel.enrichment.AlienVaultOTXEnrichmentPlugin', TRUE),
-('CIRCLEnrichment', '1.0.0', 'Enrich with CIRCL services', 'Living Intel Platform', 'living_intel.enrichment.CIRCLEnrichmentPlugin', TRUE),
-('CiscoTalosEnrichment', '1.0.0', 'Enrich with Cisco Talos reputation', 'Living Intel Platform', 'living_intel.enrichment.CiscoTalosEnrichmentPlugin', TRUE)
+('CIRCLEnrichment', '1.1.0', 'Enrich hashes with CIRCL hashlookup and CVEs with CIRCL vulnerability lookup', 'Living Intel Platform', 'living_intel.enrichment.CIRCLEnrichmentPlugin', TRUE)
 ON CONFLICT (name) DO NOTHING;
