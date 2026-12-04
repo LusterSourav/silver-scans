@@ -1,21 +1,24 @@
 """
-OWASP Dependency-Check Integration - SCA for dependencies
+OWASP Dependency Check integration for SCA of dependencies
 Open source alternative to Black Duck, Veracode SCA, Snyk
 """
 import asyncio
 import logging
 import json
+import os
+import shutil
+import tempfile
 import xml.etree.ElementTree as ET
-from typing import Dict, List, Optional, Any
-from pathlib import Path
+from typing import Dict, List
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
 
 class DependencyCheckIntegration(OpenSourceToolBase):
-    """OWASP Dependency-Check integration for SCA"""
+    """OWASP Dependency Check integration for SCA"""
     
     def __init__(self):
         config = ToolConfig(
@@ -28,9 +31,12 @@ class DependencyCheckIntegration(OpenSourceToolBase):
         super().__init__(config)
     
     async def analyze(self, target: str, options: Dict = None) -> ToolResult:
-        """Scan target with OWASP Dependency-Check"""
+        """Scan target with OWASP Dependency Check"""
         start_time = asyncio.get_event_loop().time()
         options = options or {}
+        # Private output directory per run. A caller supplied output path is ignored, because
+        # the tool would write wherever it points and /tmp names can be guessed.
+        out_dir = tempfile.mkdtemp(prefix="depcheck_")
         
         try:
             cmd = ['dependency-check', '--scan', target]
@@ -39,7 +45,7 @@ class DependencyCheckIntegration(OpenSourceToolBase):
             cmd.extend(['--format', 'JSON'])
             
             # Output file
-            output_file = options.get('output', '/tmp/dependency-check-report.json')
+            output_file = os.path.join(out_dir, 'dependency-check-report.json')
             cmd.extend(['--out', output_file])
             
             # Project name
@@ -58,7 +64,7 @@ class DependencyCheckIntegration(OpenSourceToolBase):
             if options.get('suppression'):
                 cmd.extend(['--suppression', options['suppression']])
             
-            proc = await asyncio.create_subprocess_exec(
+            proc = await safe_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
@@ -69,7 +75,7 @@ class DependencyCheckIntegration(OpenSourceToolBase):
                 timeout=self.config.timeout
             )
             
-            # Dependency-check returns 0 on success, 1 on vulnerabilities found
+            # Dependency Check returns 0 on success and 1 when it finds vulnerabilities
             if proc.returncode not in [0, 1]:
                 return ToolResult(
                     tool_name=self.config.name,
@@ -118,7 +124,7 @@ class DependencyCheckIntegration(OpenSourceToolBase):
                 findings=findings,
                 metadata={
                     "target": target,
-                    "output_file": output_file,
+                    "output_file": None,
                     "vulnerability_count": len(findings)
                 },
                 execution_time=asyncio.get_event_loop().time() - start_time
@@ -139,6 +145,8 @@ class DependencyCheckIntegration(OpenSourceToolBase):
                 error=str(e),
                 execution_time=asyncio.get_event_loop().time() - start_time
             )
+        finally:
+            shutil.rmtree(out_dir, ignore_errors=True)
     
     async def _parse_xml_report(self, xml_file: str) -> List[Dict]:
         """Parse XML report as fallback"""
