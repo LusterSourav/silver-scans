@@ -1,16 +1,15 @@
 """
-YARA Integration - Pattern matching for malware detection
+YARA integration for malware detection by pattern matching
 Open source alternative to commercial AV signatures
 """
 import asyncio
 import logging
 import json
-import tempfile
-import os
-from typing import Dict, List, Optional, Any
+from typing import Dict
 from pathlib import Path
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +31,7 @@ class YARAIntegration(OpenSourceToolBase):
         self._create_builtin_rules()
     
     def _create_builtin_rules(self):
-        """Create built-in YARA rules for common threats"""
+        """Create builtin YARA rules for common threats"""
         rules = {
             "mobile_malware.yar": """
 rule Android_Malware_Generic {
@@ -166,7 +165,7 @@ rule Hardcoded_Keys {
         $api_key = /(?i)(api[_-]?key|secret[_-]?key|access[_-]?token)\\s*[:=]\\s*["'][a-zA-Z0-9+/=]{20,}["']/
         $private_key = /-----BEGIN (RSA|DSA|EC|OPENSSH) PRIVATE KEY-----/
         $aws_key = /AKIA[0-9A-Z]{16}/
-        $jwt = /eyJ[A-Za-z0-9-_=]+\.[A-Za-z0-9-_=]+\.[A-Za-z0-9-_=]+/
+        $jwt = /eyJ[A-Za-z0-9-_=]+\\.[A-Za-z0-9-_=]+\\.[A-Za-z0-9-_=]+/
     condition:
         any of them
     }
@@ -263,7 +262,7 @@ rule Android_Network_Security_Config {
             # Target
             cmd.append(target)
             
-            proc = await asyncio.create_subprocess_exec(
+            proc = await safe_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
