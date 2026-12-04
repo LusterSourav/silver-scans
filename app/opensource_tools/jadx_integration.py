@@ -1,16 +1,15 @@
 """
-JADX Integration - Java/Dex decompiler
+JADX integration, a Java/Dex decompiler
 Open source alternative to JEB, IDA Pro for Android
 """
 import asyncio
 import logging
-import json
-import os
 import tempfile
-from typing import Dict, List, Optional, Any
+from typing import Dict, List
 from pathlib import Path
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +50,7 @@ class JADXIntegration(OpenSourceToolBase):
                 if options.get('threads'):
                     cmd.extend(['-j', str(options['threads'])])
                 
-                proc = await asyncio.create_subprocess_exec(
+                proc = await safe_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE
