@@ -1,0 +1,38 @@
+# Render Blueprint for the free public demo. It serves the real web UI with fake scans,
+# runs no scanners, and needs no secrets. Connect the repository in Render, then choose
+# New, Blueprint. Real scanning runs with Docker Compose, see docs/deployment.md.
+services:
+  - type: web
+    name: silver-scan-demo
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile.demo
+    dockerContext: .
+    healthCheckPath: /robots.txt
+    autoDeploy: true
+    # Rebuild only when the demo itself changes, not for docs or the scanner code
+    buildFilter:
+      paths:
+        - Dockerfile.demo
+        - requirements-demo.txt
+        - scripts/demo_dashboard.py
+        - app/__init__.py
+        - app/config.py
+        - app/auth.py
+        - app/dashboard.py
+        - app/log_filters.py
+        - app/protection.py
+        - app/test_dashboard.py
+        - ui/index.html
+        - ui/styles.css
+        - ui/main.js
+        - ui/app.js
+        - ui/assets/**
+    envVars:
+      # Render puts one proxy in front of the service and appends the client address
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "60"
