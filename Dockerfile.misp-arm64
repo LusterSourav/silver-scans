@@ -3,7 +3,7 @@
 # To update: `docker buildx imagetools inspect ubuntu:22.04`, change the digest, rebuild on a host with space.
 # Known gaps, not changed here because they could not be tested: the MISP source is the newest
 # release tag at build time (pin it with git checkout tags/<version>), and the container runs as root.
-FROM ubuntu:22.04@sha256:f64b2ffc2f10ab8f8505aa56b2664bd846cbb9df87c7e2532e30f7667021c0e6
+FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV MISP_FQDN=localhost
