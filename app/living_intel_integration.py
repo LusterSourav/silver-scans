@@ -2,14 +2,20 @@
 Living Intelligence Integration
 Connects the main scanner with the Living Threat Intelligence Platform
 """
-import asyncio
 import logging
 import os
-from typing import Dict, List, Optional, Any
+import re
+import threading
+from urllib.parse import quote
+from typing import Dict, List, Optional
 from datetime import datetime
 import aiohttp
 
 logger = logging.getLogger(__name__)
+
+MAX_IOCS = 500          # per scan, a hostile APK can contain millions of strings
+MAX_IOC_LENGTH = 2048
+_IOC_TYPE = re.compile(r"^[a-z0-9_]{1,32}$")
 
 
 class LivingIntelClient:
@@ -17,7 +23,7 @@ class LivingIntelClient:
     
     def __init__(self, base_url: str = None, api_key: str = None, timeout: int = 60):
         self.base_url = base_url or os.getenv("LIVING_INTEL_URL", "http://localhost:8080")
-        self.api_key = api_key
+        self.api_key = api_key or os.getenv("LIVING_INTEL_API_KEY")
         self.timeout = timeout
         self.session = None
         self._connected = False
@@ -27,7 +33,7 @@ class LivingIntelClient:
         if not self.session:
             headers = {}
             if self.api_key:
-                headers["Authorization"] = f"Bearer {self.api_key}"
+                headers["X-API-Key"] = self.api_key
             self.session = aiohttp.ClientSession(
                 base_url=self.base_url,
                 headers=headers,
@@ -52,10 +58,10 @@ class LivingIntelClient:
                 if resp.status == 200:
                     return await resp.json()
                 else:
-                    logger.error(f"Living Intel API error: {resp.status} - {await resp.text()}")
+                    logger.error("Living Intel API error: %s", resp.status)
                     return None
         except Exception as e:
-            logger.error(f"Living Intel request failed: {e}")
+            logger.error("Living Intel request failed: %s", type(e).__name__)
             return None
     
     # Health & Status
@@ -67,7 +73,10 @@ class LivingIntelClient:
     
     # Threat Intelligence Queries
     async def search_ioc(self, ioc_type: str, value: str) -> Optional[Dict]:
-        return await self._request("GET", f"/api/v1/threat-intel/search/{ioc_type}/{value}")
+        if not _IOC_TYPE.match(str(ioc_type)):
+            return None
+        # The value can hold slashes or dots from a hostile APK, so it must not shape the path
+        return await self._request("GET", f"/api/v1/threat-intel/search/{ioc_type}/{quote(str(value), safe='')}")
     
     async def query_threat_intel(self, query: Dict) -> Optional[Dict]:
         return await self._request("POST", "/api/v1/threat-intel/query", json=query)
@@ -111,6 +120,8 @@ class LivingIntelClient:
         params = {"limit": limit}
         if since:
             params["since"] = since
+        if not self._connected:
+            await self.connect()
         async with self.session.get("/api/v1/export/csv", params=params) as resp:
             if resp.status == 200:
                 return await resp.text()
@@ -142,7 +153,7 @@ class ScanEnricher:
                     all_results.extend(enrichment_results["results"])
             
             if all_results:
-                enriched["threat_intelligence"] = all_results
+                enriched["threat_intelligence"] = all_results[:MAX_IOCS]
         
         return enriched
     
@@ -180,79 +191,83 @@ class ScanEnricher:
         return enriched
     
     def _extract_iocs(self, scan_result: Dict) -> List[Dict]:
-        """Extract IOCs from scan result"""
-        iocs = []
-        
-        # Helper to extract from nested dict
-        def extract_from_dict(d: Dict, prefix: str = ""):
-            # Network IOCs - standard structure
-            if "network" in d:
-                network = d["network"]
-                if "urls" in network:
-                    for url in network["urls"]:
-                        iocs.append({"type": "url", "value": url})
-                if "ips" in network:
-                    for ip in network["ips"]:
-                        iocs.append({"type": "ipv4", "value": ip})
-                if "domains" in network:
-                    for domain in network["domains"]:
-                        iocs.append({"type": "domain", "value": domain})
-            
-            # MobSF structure - urls is list of dicts with 'urls' and 'path'
-            if "urls" in d and isinstance(d["urls"], list):
-                for item in d["urls"]:
-                    if isinstance(item, dict) and "urls" in item:
-                        for url in item["urls"]:
-                            iocs.append({"type": "url", "value": url})
-            
-            # MobSF domains - dict mapping domain to details
-            if "domains" in d and isinstance(d["domains"], dict):
+        """Extract IOCs from a scan result.
+
+        The scan result comes from an untrusted APK and from third party reports, so every value is
+        type checked, length limited and deduplicated, and the total is capped.
+        """
+        iocs: List[Dict] = []
+        seen = set()
+
+        def add(ioc_type: str, value) -> None:
+            if len(iocs) >= MAX_IOCS or not isinstance(value, str):
+                return
+            value = value.strip()
+            if not value or len(value) > MAX_IOC_LENGTH or any(ord(c) < 32 for c in value):
+                return
+            key = (ioc_type, value)
+            if key not in seen:
+                seen.add(key)
+                iocs.append({"type": ioc_type, "value": value})
+
+        def as_list(value) -> list:
+            return value if isinstance(value, list) else []
+
+        def extract_from_dict(d: Dict):
+            # Network IOCs use the standard structure
+            network = d.get("network")
+            if isinstance(network, dict):
+                for url in as_list(network.get("urls")):
+                    add("url", url)
+                for ip in as_list(network.get("ips")):
+                    add("ipv4", ip)
+                for domain in as_list(network.get("domains")):
+                    add("domain", domain)
+
+            # MobSF structure. The urls value is a list of dicts with 'urls' and 'path'
+            for item in as_list(d.get("urls")):
+                if isinstance(item, dict):
+                    for url in as_list(item.get("urls")):
+                        add("url", url)
+
+            # MobSF domains are a dict that maps each domain to its details
+            if isinstance(d.get("domains"), dict):
                 for domain in d["domains"].keys():
-                    iocs.append({"type": "domain", "value": domain})
-            
-            # MobSF emails - list of dicts with 'emails' key
-            if "emails" in d and isinstance(d["emails"], list):
-                for item in d["emails"]:
-                    if isinstance(item, dict) and "emails" in item:
-                        for email in item["emails"]:
-                            iocs.append({"type": "email", "value": email})
-            
+                    add("domain", domain)
+
+            # MobSF emails are a list of dicts with an 'emails' key
+            for item in as_list(d.get("emails")):
+                if isinstance(item, dict):
+                    for email in as_list(item.get("emails")):
+                        add("email", email)
+
             # MobSF firebase_urls
-            if "firebase_urls" in d and isinstance(d["firebase_urls"], list):
-                for url in d["firebase_urls"]:
-                    iocs.append({"type": "url", "value": url})
-            
+            for url in as_list(d.get("firebase_urls")):
+                add("url", url)
+
             # File hashes
-            if "file_info" in d:
-                file_info = d["file_info"]
+            file_info = d.get("file_info")
+            if isinstance(file_info, dict):
                 for hash_type in ["md5", "sha1", "sha256"]:
-                    if hash_type in file_info:
-                        iocs.append({"type": hash_type, "value": file_info[hash_type]})
-            
+                    add(hash_type, file_info.get(hash_type))
+
             # File hashes at top level (MobSF)
             for hash_type in ["md5", "sha1", "sha256"]:
-                if hash_type in d:
-                    iocs.append({"type": hash_type, "value": d[hash_type]})
-            
-            # YARA matches
-            if "yara" in d:
-                for match in d["yara"]:
-                    if "strings" in match:
-                        for string in match["strings"]:
-                            # Extract potential IOCs from strings
-                            pass
-        
+                add(hash_type, d.get(hash_type))
+
         # Check top level
-        extract_from_dict(scan_result)
-        
-        # Check scans sub-dicts
-        if "scans" in scan_result and isinstance(scan_result["scans"], dict):
-            for scan_name, scan_data in scan_result["scans"].items():
-                if isinstance(scan_data, dict):
-                    extract_from_dict(scan_data)
-        
+        if isinstance(scan_result, dict):
+            extract_from_dict(scan_result)
+
+            # Check scans subdicts
+            scans = scan_result.get("scans")
+            if isinstance(scans, dict):
+                for scan_data in scans.values():
+                    if isinstance(scan_data, dict):
+                        extract_from_dict(scan_data)
+
         return iocs
-    
+
     async def check_ioc_reputation(self, ioc_type: str, value: str) -> Dict:
         """Check reputation of a single IOC"""
         return await self.client.enrich_ioc(ioc_type, value)
@@ -332,10 +347,7 @@ class FeedSyncManager:
         return results
 
 
-import threading
-
-
-# Thread-local storage for client instances
+# Thread local storage for client instances
 _client_local = threading.local()
 
 
@@ -347,25 +359,24 @@ def get_living_intel_client() -> LivingIntelClient:
 
 
 async def enrich_scan_with_threat_intel(scan_result: Dict) -> Dict:
-    """Convenience function to enrich scan with threat intelligence"""
+    """Convenience function to enrich scan with threat intelligence.
+
+    Hashes, URLs and domains of the sample go to the Living Intel service. A service on this host
+    or the compose network always gets them. A remote one only when hash lookups are allowed.
+    """
     # Create a new client for each call to avoid issues with forked processes
     client = LivingIntelClient()
+    from app.privacy_policy import is_local_url, hash_lookup_allowed
+    if not is_local_url(client.base_url) and not hash_lookup_allowed():
+        logger.info("Threat intel enrichment skipped, remote service and hash lookups are disabled")
+        return scan_result
     enricher = ScanEnricher(client)
     try:
-        import logging
-        logger = logging.getLogger(__name__)
-        logger.warning(f"Starting threat intel enrichment for {len(scan_result.get('scans', {}))} scans")
         result = await enricher.enrich_scan_result(scan_result)
-        logger.warning(f"Enrichment completed, keys: {list(result.keys())}")
-        if 'threat_intelligence' in result:
-            logger.warning(f"Threat intel added: {len(result['threat_intelligence'])} items")
-        else:
-            logger.warning("No threat_intelligence field in result")
+        logger.info("Threat intel enrichment finished, items=%d", len(result.get("threat_intelligence", [])))
         return result
     except Exception as e:
-        import logging
-        logger = logging.getLogger(__name__)
-        logger.error(f"Threat intel enrichment failed: {e}", exc_info=True)
+        logger.error("Threat intel enrichment failed: %s", type(e).__name__)
         raise
     finally:
         await client.close()
