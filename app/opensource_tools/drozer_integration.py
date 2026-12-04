@@ -1,14 +1,13 @@
 """
-Drozer Integration - Android security assessment framework
+Drozer integration, an Android security assessment framework
 Open source alternative to NowSecure, Appdome
 """
 import asyncio
 import logging
-import json
-import re
-from typing import Dict, List, Optional, Any
+from typing import Dict, List
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +109,7 @@ class DrozerIntegration(OpenSourceToolBase):
                 '-c', f"run {module} {package}"
             ]
             
-            proc = await asyncio.create_subprocess_exec(
+            proc = await safe_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE
