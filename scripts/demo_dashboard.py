@@ -28,6 +28,20 @@ settings.living_intel_url = f"http://127.0.0.1:{STUB_PORT}"
 settings.mobsf_url = f"http://127.0.0.1:{STUB_PORT}"
 settings.misp_url = f"http://127.0.0.1:{STUB_PORT}"
 settings.redis_url = "redis://127.0.0.1:1/0"
+# The demo must not pick up anything from a local .env, such as a certificate path or real keys
+settings.misp_ca_cert = None
+settings.vt_api_key = None
+settings.mobsf_api_key = None
+settings.living_intel_api_key = "demo-stub"
+settings.secret_key = "demo-only-secret-key-not-for-real-use"
+
+
+async def _demo_redis():
+    # The demo has no Redis. Report it as up, so the Services sheet shows the real layout.
+    return {}
+
+
+dashboard._probe_redis = _demo_redis
 
 stub = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
