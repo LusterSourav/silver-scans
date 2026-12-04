@@ -6,13 +6,11 @@ import logging
 import subprocess
 import json
 import os
-import tempfile
-import shutil
 from abc import ABC, abstractmethod
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional
 from dataclasses import dataclass, field
-from datetime import datetime
-from pathlib import Path
+
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +89,7 @@ class OpenSourceToolBase(ABC):
         self.logger.debug(f"Running: {' '.join(cmd)}")
         
         try:
-            process = await asyncio.create_subprocess_exec(
+            process = await safe_exec(
                 *cmd,
                 stdin=asyncio.subprocess.PIPE if input_data else None,
                 stdout=asyncio.subprocess.PIPE,
