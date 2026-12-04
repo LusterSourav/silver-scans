@@ -263,10 +263,14 @@ def max_feed_bytes() -> int:
     return env_int("LIVING_INTEL_MAX_FEED_BYTES", DEFAULT_MAX_FEED_BYTES, 1024, 1024 * 1024 * 1024)
 
 
-async def read_limited(response, max_bytes: int) -> bytes:
-    """Read a response body, raising ResponseTooLarge past max_bytes. Works with minimal fake responses in tests."""
+async def read_limited(response, max_bytes: int, truncate: bool = False) -> bytes:
+    """Read a response body, raising ResponseTooLarge past max_bytes. Works with minimal fake responses in tests.
+
+    With truncate=True the body is cut at max_bytes instead. Error pages use this, so a large
+    403 page still reports its status code and does not hide it behind a size error.
+    """
     declared = getattr(response, "content_length", None)
-    if isinstance(declared, int) and declared > max_bytes:
+    if isinstance(declared, int) and declared > max_bytes and not truncate:
         raise ResponseTooLarge(f"response is larger than {max_bytes} bytes")
     content = getattr(response, "content", None)
     if content is not None and hasattr(content, "iter_chunked"):
@@ -274,10 +278,14 @@ async def read_limited(response, max_bytes: int) -> bytes:
         async for chunk in content.iter_chunked(65536):
             buf += chunk
             if len(buf) > max_bytes:
+                if truncate:
+                    return bytes(buf[:max_bytes])
                 raise ResponseTooLarge(f"response is larger than {max_bytes} bytes")
         return bytes(buf)
     data = await response.read()
     if len(data) > max_bytes:
+        if truncate:
+            return data[:max_bytes]
         raise ResponseTooLarge(f"response is larger than {max_bytes} bytes")
     return data
 
@@ -345,7 +353,12 @@ async def request_limited(session, method: str, url: str, *, max_bytes: Optional
                     method, body = "GET", None
                 current = nxt
                 continue
-            data = await read_limited(response, limit if 200 <= status < 300 else min(limit, 4096)) if status != 204 else b""
+            if status == 204:
+                return status, b""
+            if 200 <= status < 300:
+                return status, await read_limited(response, limit)
+            # Keep only the start of an error page, enough for the log, and still report the status
+            data = await read_limited(response, min(limit, 4096), truncate=True)
             return status, data
     raise UnsafeURLError("too many redirects")
 
