@@ -1,0 +1,114 @@
+# Tests and lint. Runs only when code changes, and only the jobs whose code changed.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: &docs
+      - "**/*.md"
+      - "docs/**"
+      - "LICENSE"
+      - "minimal/**"
+      - "ui/poster/**"
+      - "**/*.png"
+      - "**/*.webp"
+  pull_request:
+    paths-ignore: *docs
+  workflow_dispatch:
+
+# A new push to the same branch or pull request cancels the run that is still going
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      app: ${{ steps.filter.outputs.app }}
+      intel: ${{ steps.filter.outputs.intel }}
+      ui: ${{ steps.filter.outputs.ui }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            app:
+              - "app/**"
+              - "scripts/**"
+              - "rules/**"
+              - "requirements*.txt"
+              - ".github/workflows/ci.yml"
+            intel:
+              - "living_intel/**"
+              - ".github/workflows/ci.yml"
+            ui:
+              - "ui/**"
+              - ".github/workflows/ci.yml"
+
+  test-app:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install
+        run: pip install -r requirements.txt pytest==9.2.0 pytest-asyncio==1.5.0 pytest-mock==3.17.0 ruff==0.4.4
+      - name: Lint
+        run: ruff check app scripts --select E9,F63,F7,F82
+      - name: Test
+        run: python -m pytest app -q -p no:cacheprovider
+
+  test-intel:
+    needs: changes
+    if: needs.changes.outputs.intel == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: living_intel/requirements.txt
+      # pytest and pytest-asyncio are pinned to the same versions as the app test job
+      - name: Install
+        run: pip install -r living_intel/requirements.txt pytest==9.2.0 pytest-asyncio==1.5.0 ruff==0.4.4
+      - name: Lint
+        run: ruff check living_intel --select E9,F63,F7,F82
+      - name: Test
+        run: python -m pytest living_intel -q -p no:cacheprovider
+
+  check-ui:
+    needs: changes
+    if: needs.changes.outputs.ui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Syntax check
+        run: for f in ui/*.js ui/src/*.js ui/tools/*.cjs; do node --check "$f"; done
