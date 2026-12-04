@@ -1,13 +1,14 @@
 """
-Trivy Integration - Comprehensive security scanner
+Trivy integration, a comprehensive security scanner
 Open source alternative to Snyk, Aqua, Aqua Security
 """
 import asyncio
 import logging
 import json
-from typing import Dict, List, Optional, Any
+from typing import Dict
 
 from .base import OpenSourceToolBase, ToolConfig, ToolResult, tool_registry
+from .safe_io import safe_exec
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +55,7 @@ class TrivyIntegration(OpenSourceToolBase):
                 if not options.get('update_db', True):
                     cmd.append('--skip-db-update')
                 
-                proc = await asyncio.create_subprocess_exec(
+                proc = await safe_exec(
                     *cmd,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE
