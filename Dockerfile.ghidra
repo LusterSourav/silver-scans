@@ -1,11 +1,42 @@
-# TODO: Replace with specific digest from ghcr.io/ghidra/ghidra
-# Get digest with: docker pull ghcr.io/ghidra/ghidra:latest && docker images --digests
-# Example: FROM ghcr.io/ghidra/ghidra@sha256:<digest>
-FROM ghcr.io/ghidra/ghidra:latest
+# ghcr.io/ghidra/ghidra does not exist as a public image, so build from a JDK
+# base and the official NSA release zip (arch independent, pure Java + native decompiler for x86_64/arm64).
+#
+# Base image pinned by digest. To update: `docker buildx imagetools inspect eclipse-temurin:21-jdk`.
+FROM eclipse-temurin:21-jdk@sha256:c861c938f5ca89b5f2c22ac53d1dc270a1b029bace4fbccb6aa7966d569656d0
+
+ARG GHIDRA_VERSION=11.3.1
+ARG GHIDRA_DATE=20250219
+# SHA-256 from the release notes at
+# https://github.com/NationalSecurityAgency/ghidra/releases/tag/Ghidra_11.3.1_build
+# The build fails on a mismatch. Pass a new value together with a new version.
+ARG GHIDRA_SHA256=bcda0a9de8993444766cc255964c65c042b291ddaf6c50d654e316e442b441fa
+
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends wget unzip ca-certificates; \
+    wget -q --https-only --timeout=60 --tries=3 \
+      "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${GHIDRA_VERSION}_build/ghidra_${GHIDRA_VERSION}_PUBLIC_${GHIDRA_DATE}.zip" -O /tmp/ghidra.zip; \
+    echo "${GHIDRA_SHA256}  /tmp/ghidra.zip" | sha256sum -c -; \
+    unzip -q /tmp/ghidra.zip -d /opt; \
+    mv "/opt/ghidra_${GHIDRA_VERSION}_PUBLIC" /opt/ghidra; \
+    rm /tmp/ghidra.zip; \
+    chmod -R go-w /opt/ghidra; \
+    apt-get purge -y wget unzip; \
+    apt-get autoremove -y; \
+    rm -rf /var/lib/apt/lists/*
+
+# Unprivileged user. Ghidra writes its settings under HOME.
+RUN groupadd -r -g 10001 ghidra && useradd -r -u 10001 -g ghidra -m -d /home/ghidra -s /usr/sbin/nologin ghidra
 
 WORKDIR /app
 
 COPY app/ghidra_scripts /app/ghidra_scripts
 
-ENTRYPOINT ["/opt/ghidra/ghidraRun"]
-CMD ["-headless", "/tmp/project", "analyze", "-import", "/data/input", "-scriptPath", "/app/ghidra_scripts", "-postScript", "ExtractInfo.java"]
+COPY app/ghidra_entrypoint.sh /usr/local/bin/ghidra-entrypoint
+RUN chmod 0755 /usr/local/bin/ghidra-entrypoint
+
+ENV HOME=/home/ghidra
+USER ghidra
+
+ENTRYPOINT ["/usr/local/bin/ghidra-entrypoint"]
+CMD ["/tmp", "project", "-import", "/data/input", "-scriptPath", "/app/ghidra_scripts", "-postScript", "ExtractInfo.java"]
