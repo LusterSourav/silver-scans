@@ -1,0 +1,29 @@
+# Keep the build context small and free of secrets and user data
+.git
+.env
+.env.*
+!env.example
+data
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+.serena
+.agents
+.envsitter
+TECHNICAL_DOCUMENTATION.*
+ui/src
+ui/tools
+ui/poster
+# Never send these to the Docker daemon
+certs
+backups
+living_intel/data
+**/*.pem
+**/*.key
+**/*.p12
+.pytest_cache
+.ruff_cache
+.kiro
+.github
+*.log
+.DS_Store
