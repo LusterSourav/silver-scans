@@ -257,6 +257,8 @@ Every route except `GET /api/v1/health` needs the `X-API-Key` header (`LIVING_IN
 | `LIVING_INTEL_ALLOW_INSECURE_TLS` | `false` | Turns TLS verification off for MISP only. Logs a warning on every use. Prefer `MISP_CA_CERT`. |
 | `LIVING_INTEL_ALLOW_API_UPDATES` | `false` | Enables `POST /api/v1/updates/{component}` for the data components `cve_database`, `threat_intel_feeds`, and `geoip_database`. Code is never updated. |
 | `LIVING_INTEL_LEGACY_CVE_FEED` | `false` | Turns on the daily download of the retired NVD 1.1 CVE feed. NVD now answers that address with 403, and CVEs already arrive through the NVD API 2.0 feeds `nvd_recent` and `nvd_recent_live`. |
+| `LIVE_FEED_AUTH_RETRY_SECONDS` | `3600` | How long a live feed waits after the service rejects its key or token. The feed warns once, then checks again at this pace, and logs when the key works again. |
+| `VT_REQUESTS_PER_MINUTE` and `VT_REQUESTS_PER_DAY` | `4` and `500` | The VirusTotal lookup budget for enrichment, matching the free API. Lookups past the budget are skipped, not queued. A 429 reply pauses lookups for the time VirusTotal asks, or one hour when the daily quota is used up. |
 | `LIVING_INTEL_ENABLE_EXTERNAL_PLUGINS` | `false` | Loads Python plugins from `LIVING_INTEL_PLUGIN_DIRS`. `LIVING_INTEL_PLUGIN_ALLOWLIST` limits the names. |
 | `LIVING_INTEL_ALLOW_API_ENV_AUTH` | `false` | Lets feeds created through the API use `${VAR}` placeholders in `auth`. Only allow listed variable names resolve. |
 | `LIVING_INTEL_MAX_BODY_BYTES` | 1048576 | Largest request body, 1 MiB. |
