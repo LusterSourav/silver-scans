@@ -1,0 +1,71 @@
+# Base image pinned by digest. This is the digest of the image the running MISP was built from,
+# so a rebuild keeps its layer cache (the image is 13 GB, a full rebuild needs that much free disk).
+# To update: `docker buildx imagetools inspect ubuntu:22.04`, change the digest, rebuild on a host with space.
+# Known gaps, not changed here because they could not be tested: the MISP source is the newest
+# release tag at build time (pin it with git checkout tags/<version>), and the container runs as root.
+FROM ubuntu:22.04@sha256:f64b2ffc2f10ab8f8505aa56b2664bd846cbb9df87c7e2532e30f7667021c0e6
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV MISP_FQDN=localhost
+ENV MISP_EMAIL=admin@silverscan.local
+ENV POSTGRES_HOST=postgres
+ENV REDIS_HOST=redis
+
+RUN apt-get update && apt-get install -y \
+    software-properties-common \
+    gnupg2 \
+    curl \
+    wget \
+    git \
+    sudo \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN apt-get update && apt-get install -y \
+    apache2 \
+    libapache2-mod-php \
+    php \
+    php-cli \
+    php-gd \
+    php-json \
+    php-mysql \
+    php-opcache \
+    php-readline \
+    php-redis \
+    php-xml \
+    php-mbstring \
+    php-curl \
+    php-zip \
+    php-gmp \
+    php-bcmath \
+    php-intl \
+    mariadb-server \
+    mariadb-client \
+    redis-server \
+    python3 \
+    python3-pip \
+    python3-venv \
+    composer \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN a2enmod rewrite ssl headers
+
+RUN mkdir -p /var/www/MISP
+WORKDIR /var/www/MISP
+
+RUN git clone https://github.com/MISP/MISP.git . && \
+    git checkout tags/$(git tag -l 'v*' | sort -V | tail -1) && \
+    git submodule update --init --recursive
+
+RUN chown -R www-data:www-data /var/www/MISP
+RUN chmod -R 750 /var/www/MISP
+
+RUN sudo -u www-data cp -fa /var/www/MISP/INSTALL/setup/config.php /var/www/MISP/app/Config/config.php
+
+RUN sudo -u www-data composer install --no-dev --optimize-autoloader --working-dir=/var/www/MISP/app
+
+COPY misp-entrypoint.sh /usr/local/bin/misp-entrypoint.sh
+RUN chmod +x /usr/local/bin/misp-entrypoint.sh
+
+EXPOSE 443
+
+ENTRYPOINT ["/usr/local/bin/misp-entrypoint.sh"]
