@@ -197,3 +197,11 @@ The feed `opencti_live` needs `OPENCTI_URL` and `OPENCTI_TOKEN`. `env.example` s
 * [Logs](../logs/index.md)
 * [Living Intel service](../services/living-intel.md)
 * [Environment variables](../environment.md)
+
+## A feed key or token is rejected
+
+**Symptom.** The log shows `Feed opencti_live: the service rejected its credentials` once, and the feed state is `auth_rejected`.
+
+**Cause.** The service answered 401 or 403, or a GraphQL reply said you are not logged in. Retrying fast would not help, so the feed waits `LIVE_FEED_AUTH_RETRY_SECONDS`, one hour by default, between checks.
+
+**Fix.** Put a valid key or token in `.env`, for example `OPENCTI_TOKEN`, then run `make restart s=living-intel`. The log shows `credentials accepted again` once the key works.
