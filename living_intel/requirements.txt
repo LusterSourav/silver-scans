@@ -10,4 +10,4 @@ asyncpg==0.29.0
 redis==5.2.0
 certifi==2026.10.18
 websockets==13.1
-geoip2==4.8.0
+geoip2==5.4.0
