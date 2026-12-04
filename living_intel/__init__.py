@@ -1,6 +1,6 @@
 """
 Living Threat Intelligence Platform
-Self-updating, plugin-based threat intelligence platform with live feeds
+Self updating, plugin based threat intelligence platform with live feeds
 """
 from .platform import LivingIntelPlatform, ThreatIntelItem, FeedSource, ThreatIntelPlugin
 from .feeds import FeedManager
@@ -19,7 +19,6 @@ from .enrichment import (
     PassiveTotalEnrichmentPlugin,
     AlienVaultOTXEnrichmentPlugin,
     CIRCLEnrichmentPlugin,
-    CiscoTalosEnrichmentPlugin,
     ENRICHMENT_PLUGINS,
     get_enrichment_plugin,
     list_enrichment_plugins
@@ -52,7 +51,6 @@ __all__ = [
     "PassiveTotalEnrichmentPlugin",
     "AlienVaultOTXEnrichmentPlugin",
     "CIRCLEnrichmentPlugin",
-    "CiscoTalosEnrichmentPlugin",
     "ENRICHMENT_PLUGINS",
     "get_enrichment_plugin",
     "list_enrichment_plugins",
