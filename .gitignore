@@ -71,9 +71,8 @@ backups/
 # Optional CA bundle for a self signed MISP (mounted into the containers, never committed)
 certs/
 
-# Local only. Design reference and editor or agent settings, never pushed
+# Local only. Design reference, never pushed
 minimal/
-.kiro/
 # Poster artwork and generated verify reports stay local, the measurements are tracked
 ui/poster/*.png
 ui/poster/last-verify-*.json
