@@ -16,7 +16,7 @@ python-magic==0.4.27
 yara-python==4.5.4
 mvt==2026.11.30
 androguard==4.1.4
-quark-engine==26.11.1
+quark-engine==26.12.1
 virustotal-python==1.1.2
 structlog==24.1.0
 python-dotenv==1.2.4
