@@ -687,7 +687,7 @@ services:
   # ProGuard/R8
   proguard:
     <<: *hardening
-    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:a6f73619f3c753f282c0c407c5b9b97ca0885745153883fe9aa3aa1c0ee5b22b
+    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:43151467884a80872f6b3683c08969a8d07188ce3d0c357da52bb7e931c350c1
     command: ["sh","-c","apt-get update && apt-get install -y --no-install-recommends proguard && exec tail -f /dev/null"]
     cap_add: &apt-caps
       - CHOWN
@@ -775,7 +775,7 @@ services:
   # JADX. The download is checked against a pinned SHA-256.
   jadx:
     <<: *hardening
-    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:a6f73619f3c753f282c0c407c5b9b97ca0885745153883fe9aa3aa1c0ee5b22b
+    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:43151467884a80872f6b3683c08969a8d07188ce3d0c357da52bb7e931c350c1
     # The install runs once. On a restart jadx is already there, so the download is skipped,
     # and unzip -o never stops to ask about files that already exist.
     command: ["sh","-c","if [ ! -x /opt/jadx/bin/jadx ]; then apt-get update && apt-get install -y --no-install-recommends wget unzip ca-certificates && wget -q --https-only https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip -O /tmp/jadx.zip && echo '12fd966431903b8e15c36e5007f19343475be7d8f2a55f082e7a929eeabc937e  /tmp/jadx.zip' | sha256sum -c - && unzip -oq /tmp/jadx.zip -d /opt/jadx && rm -f /tmp/jadx.zip; fi && ln -sf /opt/jadx/bin/jadx /usr/local/bin/jadx && exec tail -f /dev/null"]
@@ -797,7 +797,7 @@ services:
   # Apktool
   apktool:
     <<: *hardening
-    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:a6f73619f3c753f282c0c407c5b9b97ca0885745153883fe9aa3aa1c0ee5b22b
+    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:43151467884a80872f6b3683c08969a8d07188ce3d0c357da52bb7e931c350c1
     command: ["sh","-c","apt-get update && apt-get install -y --no-install-recommends apktool && exec tail -f /dev/null"]
     cap_add: *apt-caps
     volumes:
