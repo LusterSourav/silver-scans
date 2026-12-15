@@ -232,7 +232,7 @@ services:
 
   mobsf:
     <<: *hardening
-    image: opensecurity/mobile-security-framework-mobsf:v4.6.9@sha256:14646df326970ba21558c3c67e0a4ab9e9d92f7938ecb7b1a780c8cc536e16b0
+    image: opensecurity/mobile-security-framework-mobsf:v4.7.1@sha256:1b45341273da0e3e520a979903b5c75a5814d165e31e3093fe20540ae70dec96
     ports:
       - "127.0.0.1:8001:8000"
     environment:
@@ -393,7 +393,7 @@ services:
 
   postgres:
     <<: *hardening
-    image: postgres:16.16-alpine3.24@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    image: postgres:16.16-alpine3.24@sha256:ac201f17237b0d5ef84ca3c8e6a3cc4923d97d11b22a91806f202b2b567291d1
     # Run as the postgres user from the start. The image entrypoint then skips its chown and
     # privilege drop, which would need capabilities we removed.
     user: postgres
@@ -480,7 +480,7 @@ services:
 
   mongo:
     <<: *hardening
-    image: mongo:7.0.48@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1
+    image: mongo:7.0.50@sha256:3210401160ca092340cc794e2c26a428032b9b7b17cefc96a7e347d894bb1e02
     # Same reasoning as postgres: start as the mongodb user so the entrypoint needs no capabilities.
     user: mongodb
     # Keep the WiredTiger cache well under the container memory limit.
@@ -687,7 +687,7 @@ services:
   # ProGuard/R8
   proguard:
     <<: *hardening
-    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:a6f73619f3c753f282c0c407c5b9b97ca0885745153883fe9aa3aa1c0ee5b22b
+    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:43151467884a80872f6b3683c08969a8d07188ce3d0c357da52bb7e931c350c1
     command: ["sh","-c","apt-get update && apt-get install -y --no-install-recommends proguard && exec tail -f /dev/null"]
     cap_add: &apt-caps
       - CHOWN
@@ -775,7 +775,7 @@ services:
   # JADX. The download is checked against a pinned SHA-256.
   jadx:
     <<: *hardening
-    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:a6f73619f3c753f282c0c407c5b9b97ca0885745153883fe9aa3aa1c0ee5b22b
+    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:43151467884a80872f6b3683c08969a8d07188ce3d0c357da52bb7e931c350c1
     # The install runs once. On a restart jadx is already there, so the download is skipped,
     # and unzip -o never stops to ask about files that already exist.
     command: ["sh","-c","if [ ! -x /opt/jadx/bin/jadx ]; then apt-get update && apt-get install -y --no-install-recommends wget unzip ca-certificates && wget -q --https-only https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip -O /tmp/jadx.zip && echo '12fd966431903b8e15c36e5007f19343475be7d8f2a55f082e7a929eeabc937e  /tmp/jadx.zip' | sha256sum -c - && unzip -oq /tmp/jadx.zip -d /opt/jadx && rm -f /tmp/jadx.zip; fi && ln -sf /opt/jadx/bin/jadx /usr/local/bin/jadx && exec tail -f /dev/null"]
@@ -797,7 +797,7 @@ services:
   # Apktool
   apktool:
     <<: *hardening
-    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:a6f73619f3c753f282c0c407c5b9b97ca0885745153883fe9aa3aa1c0ee5b22b
+    image: eclipse-temurin:21.0.13.1_2-jdk-noble@sha256:43151467884a80872f6b3683c08969a8d07188ce3d0c357da52bb7e931c350c1
     command: ["sh","-c","apt-get update && apt-get install -y --no-install-recommends apktool && exec tail -f /dev/null"]
     cap_add: *apt-caps
     volumes:
