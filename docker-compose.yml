@@ -232,7 +232,7 @@ services:
 
   mobsf:
     <<: *hardening
-    image: opensecurity/mobile-security-framework-mobsf:v4.6.9@sha256:14646df326970ba21558c3c67e0a4ab9e9d92f7938ecb7b1a780c8cc536e16b0
+    image: opensecurity/mobile-security-framework-mobsf:v4.7.1@sha256:1b45341273da0e3e520a979903b5c75a5814d165e31e3093fe20540ae70dec96
     ports:
       - "127.0.0.1:8001:8000"
     environment:
@@ -480,7 +480,7 @@ services:
 
   mongo:
     <<: *hardening
-    image: mongo:7.0.48@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1
+    image: mongo:7.0.50@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
     # Same reasoning as postgres: start as the mongodb user so the entrypoint needs no capabilities.
     user: mongodb
     # Keep the WiredTiger cache well under the container memory limit.
@@ -559,7 +559,7 @@ services:
   # Grype vulnerability scanner. Needs the internet for its vulnerability database.
   grype:
     <<: *hardening
-    image: anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c
+    image: anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
     environment:
       GRYPE_DB_AUTO_UPDATE: "true"
     volumes:
@@ -606,7 +606,7 @@ services:
   # Run it with --no-verification.
   trufflehog:
     <<: *hardening
-    image: trufflesecurity/trufflehog:3.100.1@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452
+    image: trufflesecurity/trufflehog:3.100.2@sha256:95a65156437eb1a8c5504806f2cea2052a2d0ca08d105a44eae22017fe979332
     volumes:
       - ./data:/data
     network_mode: none
@@ -648,7 +648,7 @@ services:
   # Detect Secrets secret scanner
   detect-secrets:
     <<: *hardening
-    image: python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    image: python:3.12.16-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
     command: ["sh","-c","pip install --no-cache-dir detect-secrets==1.5.0 && exec tail -f /dev/null"]
     volumes:
       - ./data:/data
@@ -667,7 +667,7 @@ services:
   # OWASP Dependency Check. Needs the internet for the NVD data.
   dependency-check:
     <<: *hardening
-    image: owasp/dependency-check:13.0.0@sha256:0e8f69ad5b00d62000937f4e57189812343f6903d9c83ee712012d51542a020a
+    image: owasp/dependency-check:13.1.0@sha256:7b11ea0e9f693df5f1659ed2cc55efcced4febcf577f019aa0d43ccd89204a85
     environment:
       DATA_DIRECTORY: /data
     volumes:
@@ -715,7 +715,7 @@ services:
   # YARA
   yara:
     <<: *hardening
-    image: python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    image: python:3.12.16-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
     command: ["sh","-c","apt-get update && apt-get install -y --no-install-recommends yara && exec tail -f /dev/null"]
     cap_add: *apt-caps
     volumes:
@@ -736,7 +736,7 @@ services:
   # Frida/Objection/Drozer
   frida:
     <<: *hardening
-    image: python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+    image: python:3.12.16-slim-trixie@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
     command: ["sh","-c","pip install --no-cache-dir frida-tools==14.13.2 objection==1.12.5; (pip install --no-cache-dir drozer==3.1.0 || (apt-get update && apt-get install -y --no-install-recommends gcc g++ libffi-dev libssl-dev && pip install --no-cache-dir drozer==3.1.0) || echo 'WARN: drozer install failed'); exec tail -f /dev/null"]
     cap_add: *apt-caps
     volumes:
